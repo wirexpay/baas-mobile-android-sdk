@@ -168,7 +168,7 @@ class CollectScreen(
             form?.apply(LiveConfig.appearance(activity))
             Ui.applyBackdrop(root, LiveConfig.isDarkMode(activity))
         }
-        // The environment or chain id changed on the Config tab: rebuild the form so the fresh
+        // The environment or chain id changed on the Config screen: rebuild the form so the fresh
         // connection takes effect. A rebuild clears what is typed, which is honest — the connection
         // the form talks over has changed. A pasted bearer is read per call and does NOT rebuild.
         LiveConfig.onCredentialsChanged { if (currentConfigKey() != lastConfigKey) rebuildForm() }
@@ -202,7 +202,7 @@ class CollectScreen(
             environment = environment,
             credentials = credentials,
             logging = WirexLogging(WirexLogLevel.INFO, ConsoleLogSink),
-            // DEV/TEST ONLY, from the Config tab's "Screen capture" switch — see RevealScreen.
+            // DEV/TEST ONLY, from the Config screen's "Screen capture" switch — see RevealScreen.
             dangerouslyDisableScreenProtection = LiveConfig.isScreenProtectionDisabled,
         )
         this.collect = collect
@@ -289,7 +289,7 @@ class CollectScreen(
      *
      * Rebuilds the form, because labels and placeholders are read when a row is built — which also
      * clears what is typed. That is honest: a host changing its LOCALE mid-form is not a case worth
-     * pretending about, and the SDK's own restyle path (the Appearance tab) is the one that must
+     * pretending about, and the SDK's own restyle path (the Appearance screen) is the one that must
      * preserve input.
      */
     private fun buildStringsPanel(): View {

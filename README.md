@@ -8,6 +8,10 @@ values.
 - **Collect** (`WirexCollect`, `WirexCollectForm`) takes a card the user is entering and returns a
   token in place of the card values.
 - **Wallet top-up** (`WirexWalletCheckoutView`) hosts the Wirex checkout with Google Pay.
+- **Trade** (`WirexTrade`) buys and sells stocks and coins from the user's account. The host's
+  signer signs each step, and the SDK holds no key.
+- **Crypto** (`WirexCrypto`) sends from the user's account to an address on its own chain or
+  another network, and makes deposit addresses. The same signer signs.
 
 Use of the SDK requires an agreement with Wirex. See [LICENSE](LICENSE).
 
@@ -28,7 +32,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.wirexapp.baas:mobile-sdk:0.3.15")
+    implementation("com.wirexapp.baas:mobile-sdk:0.4.7")
 }
 ```
 

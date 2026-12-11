@@ -40,6 +40,7 @@ class LaunchScreen(private val activity: Activity, private val appConfig: AppCon
     private lateinit var destinationCurrency: EditText
     private lateinit var feeAmount: EditText
     private lateinit var returnUrlField: EditText
+    private lateinit var chainIdField: EditText
     private var log: TextView? = null
 
     /** The returnUrl last armed by a launch, matched against the App Link the tab resolves on. */
@@ -47,7 +48,9 @@ class LaunchScreen(private val activity: Activity, private val appConfig: AppCon
         private set
 
     private fun syncFromConfig() {
-        for ((field, key) in listOf(checkoutToken to "checkoutToken", estimationId to "estimationId", provider to "walletProvider")) {
+        // The chain defaults to the Config screen's chain id: the one "Fetch estimate" prices on, so the token and the
+        // estimate it names live on it.
+        for ((field, key) in listOf(checkoutToken to "checkoutToken", estimationId to "estimationId", provider to "walletProvider", chainIdField to "chainId")) {
             val seeded = LiveConfig.credential(key)
             if (seeded.isNotEmpty() && field.text.toString() != seeded) field.setText(seeded)
         }
@@ -75,14 +78,16 @@ class LaunchScreen(private val activity: Activity, private val appConfig: AppCon
         destinationCurrency = Ui.field(context, "EUR")
         feeAmount = Ui.field(context, "5.50")
         returnUrlField = Ui.field(context, DEFAULT_RETURN_URL)
-        // A seed link (deep link or the Config tab's field) may carry the checkout token, estimation id
-        // and provider: prefill those fields, so a QA device needs no typing. They stay editable.
+        chainIdField = Ui.field(context, "")
+        // A seed link (deep link or the Config screen's field) may carry the checkout token, estimation id
+        // and provider: prefill those fields, so a test device needs no typing. They stay editable.
         syncFromConfig()
         LiveConfig.onCredentialsChanged { activity.runOnUiThread { syncFromConfig() } }
 
         column.addView(Ui.labelled(context, "checkoutToken", checkoutToken), Ui.matchWidth())
         column.addView(Ui.labelled(context, "estimationId", estimationId), Ui.matchWidth())
         column.addView(Ui.labelled(context, "provider", provider), Ui.matchWidth())
+        column.addView(Ui.labelled(context, "chainId (the token's chain; empty = the company's)", chainIdField), Ui.matchWidth())
         column.addView(Ui.labelled(context, "source amount", sourceAmount), Ui.matchWidth())
         column.addView(Ui.labelled(context, "source currency", sourceCurrency), Ui.matchWidth())
         column.addView(Ui.labelled(context, "destination amount", destinationAmount), Ui.matchWidth())
@@ -125,15 +130,23 @@ class LaunchScreen(private val activity: Activity, private val appConfig: AppCon
             fee = money(feeAmount, sourceCurrency),
         )
         returnUrl = returnUrlField.text.toString().trim()
-        val params = WirexWalletLaunchParams(
-            checkoutToken = token,
-            quote = quote,
-            provider = provider.text.toString().trim(),
-            returnUrl = returnUrl.ifEmpty { null },
-        )
+        val chainId = chainIdField.text.toString().trim().ifEmpty { null }
+        // The SDK refuses a chain that is not a positive whole number of at most 12 digits.
+        val params = try {
+            WirexWalletLaunchParams(
+                checkoutToken = token,
+                quote = quote,
+                provider = provider.text.toString().trim(),
+                returnUrl = returnUrl.ifEmpty { null },
+                chainId = chainId,
+            )
+        } catch (e: IllegalArgumentException) {
+            logLine("refused by the SDK: ${e.message}")
+            return
+        }
         val url = WirexWalletLaunch.buildUrl(WirexWalletConfig(environment), params)
-        // The fragment carries the token — log only the part before it.
-        logLine("opening Custom Tab: ${url.substringBefore('#')}#<redacted>")
+        // The fragment carries the token — log only the part before it. The chain id is not a secret.
+        logLine("opening Custom Tab: ${url.substringBefore('#')}#<redacted> (chainId ${chainId ?: "none, the company's chain"})")
         CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
     }
 

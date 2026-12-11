@@ -2,6 +2,8 @@ package com.wirexapp.baas.example
 
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -16,8 +18,8 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * The Config (debug) tab: a per-field form over [LiveConfig], so QA types every integration parameter
- * and credential straight into the running build — no rebuild, no source edit, no pasted JSON.
+ * The Config (debug) screen: a per-field form over [LiveConfig], so every integration parameter and
+ * credential goes straight into the running build — no rebuild, no source edit, no pasted JSON.
  *
  * Mirrors the React Native example's Config screen: the same field contract (PARTNER-CONFIG.md), the
  * same two tiers (non-secret integration parameters, memory-only secrets) and the same dark palette.
@@ -29,20 +31,24 @@ class ConfigScreen(private val activity: AppCompatActivity) {
     private val fields = mutableListOf<Pair<String, EditText>>()
     private val environmentChips = mutableListOf<TextView>()
     private lateinit var status: TextView
+    // Set while the screen writes a field itself, so that write does not count as typed and outrank a seed link.
+    private var syncing = false
 
     private data class FieldSpec(val key: String, val label: String, val hint: String?, val secure: Boolean)
 
     private val integration = listOf(
         FieldSpec("chainId", "Chain ID", "X-Chain-Id — Wirex assigns per integration", false),
+        FieldSpec("companyId", "Company ID", "X-Company-Id of the Trade screen's wallet-signature login", false),
         FieldSpec("email", "User email", "X-User-Email", false),
         FieldSpec("wallet", "User wallet", "X-User-Wallet (EOA)", false),
         FieldSpec("cardId", "Card ID", "the card Reveal / Collect act on", false),
         FieldSpec("cardholderName", "Cardholder name", null, false),
-        FieldSpec("baasApiUrl", "BaaS API URL", "for the Wallet “Fetch estimate” helper", false),
+        FieldSpec("baasApiUrl", "BaaS API URL", "the https host, no path — the Trade login and the Wallet “Fetch estimate” helper", false),
     )
     private val secrets = listOf(
-        FieldSpec("bearer", "Bearer token", "getAccessToken — Wirex bearer for the user", true),
+        FieldSpec("bearer", "Bearer token", "getAccessToken — Wirex bearer for the user; wins over the Trade login. Alone, Trade and Crypto read only, and take the chain from it", true),
         FieldSpec("actionToken", "Step-up action token", "getActionToken — card data / PIN", true),
+        FieldSpec("ownerKey", "Owner key (test user only)", "approves (signs) the set-up, each trade and each send, and logs in when no bearer is set; a seed link never carries it", true),
     )
 
     fun build(): View {
@@ -89,7 +95,7 @@ class ConfigScreen(private val activity: AppCompatActivity) {
         root.addView(section("Diagnostic log"))
         root.addView(diagnosticLogCard())
 
-        // A seed deep link (or any other code path) can change a value while this tab is built. Pull
+        // A seed deep link (or any other code path) can change a value while this screen is built. Pull
         // the new values into the fields and the status line, skipping the field being edited.
         LiveConfig.onCredentialsChanged { activity.runOnUiThread { syncFields() } }
 
@@ -100,10 +106,12 @@ class ConfigScreen(private val activity: AppCompatActivity) {
         for ((key, input) in fields) {
             if (input.hasFocus()) continue
             val value = LiveConfig.credential(key)
-            if (input.text.toString() != value) input.setText(value)
+            if (input.text.toString() != value) setQuietly(input, value)
         }
         syncEnvironmentChips()
-        captureSwitch.isChecked = !LiveConfig.isScreenProtectionDisabled
+        // Set quietly: the switch's own listener would turn a seeded value into a typed one.
+        syncing = true
+        try { captureSwitch.isChecked = !LiveConfig.isScreenProtectionDisabled } finally { syncing = false }
         refreshStatus()
     }
 
@@ -127,7 +135,7 @@ class ConfigScreen(private val activity: AppCompatActivity) {
             hint = "wirexqa://seed?d=…"
             setOnFocusChangeListener { v, hasFocus -> if (hasFocus) Ui.revealFocusedField(v) }
         }
-        val status = hint("Paste the link the QA kit prints (the same one the app opens as a deep link); Apply fills every field below.")
+        val status = hint("Paste a seed link (the same one the app opens as a deep link); Apply fills every field below.")
         val apply = pill("Apply", ON_ACCENT, ACCENT, ACCENT) {
             DiagLog.tap("Apply seed link")
             when (val outcome = LiveConfig.applySeedLink(input.text.toString(), source = "paste")) {
@@ -188,7 +196,7 @@ class ConfigScreen(private val activity: AppCompatActivity) {
     private lateinit var captureSwitch: SwitchCompat
 
     /**
-     * DEV/TEST ONLY. Off = `dangerouslyDisableScreenProtection = true` on Reveal, Collect and 3DS, so QA can
+     * DEV/TEST ONLY. Off = `dangerouslyDisableScreenProtection = true` on Reveal, Collect and 3DS, so a test can
      * screenshot the surfaces (they are black under FLAG_SECURE otherwise). A seed link can set the
      * same key (`disableScreenProtection`). Never ship a build with it off to cardholders.
      */
@@ -200,7 +208,7 @@ class ConfigScreen(private val activity: AppCompatActivity) {
             addView(
                 hint(
                     "On — card data is HIDDEN from screenshots / screen-recording on Reveal, Collect & 3DS (the secure default).\n" +
-                        "Off — data is VISIBLE so QA can capture it for a test.",
+                        "Off — data is VISIBLE, so a screenshot or a recording captures it.",
                 ),
             )
         }
@@ -208,8 +216,11 @@ class ConfigScreen(private val activity: AppCompatActivity) {
         captureSwitch = SwitchCompat(activity).apply {
             isChecked = !LiveConfig.isScreenProtectionDisabled
             setOnCheckedChangeListener { _, protect ->
+                if (syncing) return@setOnCheckedChangeListener
                 DiagLog.config("screen-capture protection ${if (protect) "on" else "off"}")
-                LiveConfig.setCredential("disableScreenProtection", if (protect) "" else "true")
+                // SECURITY: On is written as "false", not cleared: a cleared typed value would show a seed link's
+                // "true" again, and the card data would be capturable while the switch says On.
+                LiveConfig.setCredential("disableScreenProtection", if (protect) "false" else "true")
             }
         }
         row.addView(captureSwitch, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
@@ -239,6 +250,7 @@ class ConfigScreen(private val activity: AppCompatActivity) {
                 // Mid-edit: keep the store live without posting, so screens do not rebuild per keystroke.
                 addTextChangedListener(object : TextWatcher {
                     override fun afterTextChanged(s: Editable?) {
+                        if (syncing) return
                         LiveConfig.setCredential(spec.key, s?.toString().orEmpty(), notify = false)
                     }
                     override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -249,7 +261,9 @@ class ConfigScreen(private val activity: AppCompatActivity) {
                     if (hasFocus) {
                         Ui.revealFocusedField(v)
                     } else {
-                        LiveConfig.setCredential(spec.key, (v as EditText).text.toString(), notify = true)
+                        // An untouched field shows a seed value; leaving it must not turn that into a typed one.
+                        val text = (v as EditText).text.toString()
+                        if (text != LiveConfig.credential(spec.key)) LiveConfig.setCredential(spec.key, text) else LiveConfig.notifyCredentialsChanged()
                         refreshStatus()
                     }
                 }
@@ -278,21 +292,40 @@ class ConfigScreen(private val activity: AppCompatActivity) {
             background = rounded(SURFACE_ALT, BORDER, 10)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             addView(lines, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            // A scroller inside the tab's scroller: keep a drag that starts here, so the log can be
-            // read back without the whole tab moving.
+            // A scroller inside the screen's scroller: keep a drag that starts here, so the log can be
+            // read back without the whole screen moving.
             setOnTouchListener { view, _ -> view.parent.requestDisallowInterceptTouchEvent(true); false }
         }
         val count = hint("")
         // Follows the newest line once the text has been laid out. Not `fullScroll`: that moves
-        // focus, and the tab's scroller would follow it on launch.
+        // focus, and the screen's scroller would follow it on launch.
         lines.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
             if (bottom != oldBottom) scroll.scrollTo(0, bottom)
         }
+        // The card draws the newest lines only, at most every RENDER_INTERVAL_MS, and only while it is on screen.
+        // Redrawing the whole log on every line froze the app: the log keeps up to 2000 lines, a trade adds several
+        // a second, and this card stays alive after the Config screen is left. Share and Copy still hand over the whole log.
+        val ui = Handler(Looper.getMainLooper())
+        var dirty = true
+        var scheduled = false
         fun render() {
-            lines.text = DiagLog.text().ifEmpty { "(empty)" }
-            count.text = "${DiagLog.count()} lines"
+            if (!lines.isShown) return
+            dirty = false
+            lines.text = DiagLog.tail(SHOWN_LINES, SHOWN_LINE_CHARS).ifEmpty { "(empty)" }
+            val total = DiagLog.count()
+            count.text = if (total > SHOWN_LINES) "$total lines · the last $SHOWN_LINES shown; Share and Copy take all" else "$total lines"
         }
-        DiagLog.onChange { activity.runOnUiThread { render() } }
+        DiagLog.onChange {
+            ui.post {
+                dirty = true
+                if (!scheduled) {
+                    scheduled = true
+                    ui.postDelayed({ scheduled = false; render() }, RENDER_INTERVAL_MS)
+                }
+            }
+        }
+        // Back on the Config screen: draw what arrived while it was hidden.
+        lines.viewTreeObserver.addOnGlobalLayoutListener { if (dirty && !scheduled && lines.isShown) render() }
         render()
 
         val buttons = LinearLayout(activity).apply {
@@ -320,13 +353,18 @@ class ConfigScreen(private val activity: AppCompatActivity) {
 
     // ── Actions ─────────────────────────────────────────────────────────────────
 
+    private fun setQuietly(input: EditText, value: String) {
+        syncing = true
+        try { input.setText(value) } finally { syncing = false }
+    }
+
     private fun refreshStatus() {
         status.text = LiveConfig.credentialsStatus()
     }
 
     private fun resetAll() {
         LiveConfig.resetCredentials()
-        fields.forEach { (_, input) -> input.setText("") }
+        fields.forEach { (key, input) -> setQuietly(input, LiveConfig.credential(key)) }
         syncEnvironmentChips()
         refreshStatus()
     }
@@ -411,5 +449,10 @@ class ConfigScreen(private val activity: AppCompatActivity) {
         const val TEXT_DIM = 0xFFA0A0C0.toInt()
         const val TEXT_FAINT = 0xFF6D6D8A.toInt()
         const val ON_ACCENT = 0xFFFFFFFF.toInt()
+
+        // The diagnostic log card: how much of the log it draws, and how often.
+        const val SHOWN_LINES = 200
+        const val SHOWN_LINE_CHARS = 300
+        const val RENDER_INTERVAL_MS = 500L
     }
 }

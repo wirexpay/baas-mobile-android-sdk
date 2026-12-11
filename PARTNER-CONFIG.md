@@ -1,9 +1,9 @@
 # Example configuration — the debug menu
 
 This example is one binary that exercises **every SDK surface** against **any partner's data**. Nothing
-is hard-coded: the **Config** tab is a per-field editor for the integration parameters and credentials, and
+is hard-coded: the **Config** screen is a per-field editor for the integration parameters and credentials, and
 every screen reads it live. The same field set is the contract for the iOS, Android, React Native and Flutter
-examples, so QA enters the same values everywhere; the Wallet screen additionally takes the estimation id and
+examples, so the same values work everywhere; the Wallet screen additionally takes the estimation id and
 the provider block, or fetches an estimate with your bearer.
 
 ## Fields
@@ -16,7 +16,8 @@ the provider block, or fetches an estimate with your bearer.
 ### Integration parameters (non-secret)
 | Field | What it is | Who gives it |
 |---|---|---|
-| `chainId` | `X-Chain-Id` — the chain the partner operates on | **Wirex**, per integration |
+| `chainId` | `X-Chain-Id` — the chain the partner operates on. For Trade and Crypto, the main account's chain: 8453 Base, 5042 Arc | **Wirex**, per integration |
+| `companyId` | `X-Company-Id` of the Trade and Crypto screens' wallet-signature login | **Wirex**, per integration |
 | `clientId` | `?client=` on the hosted pages (optional) | **Wirex** |
 | `userEmail` / `userWallet` | identity headers `X-User-Email` / `X-User-Wallet` | partner (the signed-in user) |
 | `cardId` | the card Reveal / Collect act on | partner (a provisioned card) |
@@ -31,11 +32,23 @@ the provider block, or fetches an estimate with your bearer.
 | `bearer` | `getAccessToken` — Wirex bearer for the user | minted by the partner's auth |
 | `actionToken` | `getActionToken` — step-up for card data / PIN | the user's **wallet signature**, exchanged by the partner's backend |
 | `checkoutToken` | token mode — the short-lived top-up token | minted by the **partner's backend** |
+| `ownerKey` | the Trade and Crypto screens' signer: a **test user's** exported private key. The bearer comes from it through `POST /api/v1/user/authorize` in wallet-signature mode, and a pasted `bearer` wins | the user's own wallet signs; a real app never holds a key |
 
 ### Dev options
 | Toggle | What it does |
 |---|---|
 | `Disable screen protection` | **DEV ONLY**: draws the revealed PAN/CVV on the iOS **Simulator** (the SDK's secure capture layer renders blank there). **Off by default** — leave off on a real device and in any shippable build; on it defeats PCI screen-capture protection. |
+
+## Where the values come from
+
+Two sources fill the config, and the Config screen wins over a seed link.
+
+| Source | Notes |
+|---|---|
+| The Config screen | `ownerKey` stays in memory only |
+| A `wirexqa://seed?d=…` link | A link that carries `ownerKey` is refused whole. Links travel in chats and QR codes, and a key never expires the way a bearer does |
+
+A value typed on the Config screen now wins over a seed link's. Before, the last one applied won.
 
 ## What each surface needs
 
@@ -46,10 +59,12 @@ the provider block, or fetches an estimate with your bearer.
 | **3DS step-up** | environment; a top-up orchestrator URL (the 3DS screen takes it directly — the SDK makes no call and needs no credentials) |
 | **Wallet — Apple Pay / Google Pay** | environment, chainId, bearer, walletProvider, walletAmount/Currency; paste the estimation id + provider config on the Wallet screen |
 | **Wallet — token mode** | the above + a `checkoutToken` your backend minted |
+| **Trade** (stocks and coins) | environment, chainId, companyId, ownerKey; or a pasted bearer with ownerKey. On `production` a trade is real money, and the screen refuses one worth more than 10 USD |
+| **Crypto** (sends and deposit addresses) | the same as Trade. On `production` a send is real money, and the screen refuses one worth more than 10 USD. USDC, USDT and WUSD count at face value, EURC and WEUR at 1.25 USD, and any other token is refused |
 
 ## Credentials in a real integration
 
-The example lets QA **paste** `bearer` and `actionToken` so a device needs no backend or wallet. A real
+The example lets you **paste** `bearer` and `actionToken`, so a test device needs no backend or wallet. A real
 partner implements the credential provider instead:
 
 - `getAccessToken()` → a bearer from the partner's auth against Wirex BaaS.

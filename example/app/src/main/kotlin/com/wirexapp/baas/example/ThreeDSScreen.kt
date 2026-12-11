@@ -21,13 +21,11 @@ import com.wirexapp.baas.cards.threeds.ui.WirexThreeDSView
  *
  * A real host takes `three_ds_state.url` from its own `POST /v1/cards/topup/execute` reply. This
  * shows the SDK's part: the origin refusal, the states, the challenge, and the outcome.
- *
- * A URL passed as the `threeDsUrl` launch extra fills the field and starts once, for scripted runs.
  */
-class ThreeDSScreen(private val activity: Activity, private val launchUrl: String) {
+class ThreeDSScreen(private val activity: Activity) {
 
     /**
-     * Rebuilt whenever the Config tab's environment or its Screen capture switch changes: both are
+     * Rebuilt whenever the Config screen's environment or its Screen capture switch changes: both are
      * read at construction.
      */
     private var threeDS: WirexThreeDS? = null
@@ -39,7 +37,7 @@ class ThreeDSScreen(private val activity: Activity, private val launchUrl: Strin
         return WirexThreeDS(
             testMode = key.first,
             logging = WirexLogging(WirexLogLevel.INFO, ConsoleLogSink),
-            // DEV/TEST ONLY — the Config tab's Screen capture switch, the same one Reveal and Collect
+            // DEV/TEST ONLY — the Config screen's Screen capture switch, the same one Reveal and Collect
             // read. Off = the challenge is visible to screenshots and recording (device clouds).
             dangerouslyDisableScreenProtection = key.second,
         ).also {
@@ -61,7 +59,6 @@ class ThreeDSScreen(private val activity: Activity, private val launchUrl: Strin
     fun build(): View {
         url = EditText(activity).apply {
             hint = "three_ds_state.url"
-            setText(launchUrl)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
         }
@@ -92,7 +89,7 @@ class ThreeDSScreen(private val activity: Activity, private val launchUrl: Strin
 
         restyle()
         LiveConfig.onAppearanceChanged { activity.runOnUiThread { restyle() } }
-        // A seed link (deep link or the Config tab's field) may carry `threeDsUrl`: prefill the field.
+        // A seed link (deep link or the Config screen's field) may carry `threeDsUrl`: prefill the field.
         syncFromConfig()
         LiveConfig.onCredentialsChanged { activity.runOnUiThread { syncFromConfig() } }
 
@@ -100,7 +97,6 @@ class ThreeDSScreen(private val activity: Activity, private val launchUrl: Strin
         return FrameLayout(activity).apply {
             addView(controls, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(challengeView, FrameLayout.LayoutParams(match, match))
-            if (launchUrl.isNotEmpty()) post { start() }
         }
     }
 

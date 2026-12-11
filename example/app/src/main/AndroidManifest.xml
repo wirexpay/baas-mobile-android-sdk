@@ -28,8 +28,8 @@
                     android:host="wirex-sdk-example.wirexapp.tech"
                     android:pathPrefix="/wallet-return" />
             </intent-filter>
-            <!-- Prefill the Config from a `wirexqa://seed?d=<base64url(JSON)>` deep link, so a partner
-                 or QA can arm a device without typing (see MainActivity.applySeedLink). The example
+            <!-- Prefill the Config from a `wirexqa://seed?d=<base64url(JSON)>` deep link, so a test device
+                 is set up without typing (see MainActivity.applySeedLink). The example
                  keeps every value in memory only; nothing is persisted. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -38,5 +38,15 @@
                 <data android:scheme="wirexqa" android:host="seed" />
             </intent-filter>
         </activity>
+        <!-- Share log hands over a .txt file through this provider; a long text breaks the share. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.diaglog"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/diag_log_paths" />
+        </provider>
     </application>
 </manifest>

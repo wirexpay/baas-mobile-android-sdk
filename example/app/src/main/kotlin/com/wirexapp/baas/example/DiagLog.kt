@@ -13,15 +13,15 @@ import java.util.Locale
 
 /**
  * The example's diagnostic log: one process-wide, in-memory ring of timestamped lines, shown at the
- * bottom of the Config tab and shared from there with a bug report.
+ * bottom of the Config screen and shared from there with a bug report.
  *
  * Everything the example and the SDK report this run lands here — taps, deep links, config changes,
- * keyboard, SDK events, errors — so a tester's "it did nothing" comes with what actually happened.
+ * keyboard, SDK events, errors — so a report of "it did nothing" comes with what actually happened.
  * The same tags on every platform's example: `app`, `link`, `config`, `tap`, `kbd`, `sdk`, `err`.
  *
  * SECURITY: no secret and no card data is ever written here. Callers log key NAMES and value
  * LENGTHS, never values; [redact] is a second line behind that, for anything that slips through in
- * an SDK field or an error message. The share sheet sends this text to whatever app the tester
+ * an SDK field or an error message. The share sheet sends this text to whatever app the user
  * picks, so what is not in it cannot leak.
  */
 object DiagLog {
@@ -74,6 +74,16 @@ object DiagLog {
 
     fun text(): String = synchronized(lock) { lines.joinToString("\n") }
 
+    /**
+     * The newest [maxLines] lines, each cut at [maxLineChars]: what the Config screen draws. Share and Copy take
+     * [export], the whole log.
+     */
+    fun tail(maxLines: Int, maxLineChars: Int): String = synchronized(lock) {
+        lines.takeLast(maxLines).joinToString("\n") { line ->
+            if (line.length > maxLineChars) line.take(maxLineChars) + " …" else line
+        }
+    }
+
     fun count(): Int = synchronized(lock) { lines.size }
 
     /** Describes the build and the device once, at launch; the first line of every share. */
@@ -101,14 +111,7 @@ object DiagLog {
     }
 
     /** The system share sheet, text/plain, so the log reaches a chat or a ticket in one tap. */
-    fun share(context: Context) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Wirex SDK example — diagnostic log")
-            putExtra(Intent.EXTRA_TEXT, export())
-        }
-        context.startActivity(Intent.createChooser(send, "Share diagnostic log"))
-    }
+    fun share(context: Context) = DiagLogFile.share(context, export(), "android-native")
 
     fun copy(context: Context) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -142,4 +145,25 @@ object DiagLog {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) longVersionCode else @Suppress("DEPRECATION") versionCode.toLong()
 
     private const val MAX_LINES = 2000
+}
+
+/** The log as a `.txt` file in the cache, handed to the share sheet through the app's FileProvider. A long text
+ *  as EXTRA_TEXT breaks the share (the binder limit is about 1 MB), and a log can be large. */
+object DiagLogFile {
+    fun share(context: android.content.Context, text: String, stack: String) {
+        val dir = java.io.File(context.cacheDir, "diag").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+        val file = java.io.File(dir, "wirex-$stack-log-$stamp.txt").apply { writeText(text) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.diaglog", file)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "Wirex SDK example — diagnostic log")
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = android.content.Intent.createChooser(send, "Share diagnostic log")
+        if (context !is android.app.Activity) chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+    }
 }
