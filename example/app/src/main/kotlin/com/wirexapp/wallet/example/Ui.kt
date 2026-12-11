@@ -165,7 +165,7 @@ class EventLog(context: Context) {
     private val clock = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
     fun append(line: String) {
-        // Also to the Config tab's shared log, so one "Share log" carries the Wallet run too.
+        // Also to the Config screen's shared log, so one "Share log" carries the Wallet run too.
         DiagLog.sdk("wallet $line")
         lines.addLast("${clock.format(Date())}  $line")
         while (lines.size > MAX_LINES) lines.removeFirst()

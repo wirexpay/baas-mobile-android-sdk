@@ -31,10 +31,10 @@ object Ui {
      *
      * Not SDK behaviour — a real host already has a theme. It is here because `surfaceColor` defaults
      * to transparent, so a dark-mode row drawn on a light screen reads as the token having done
-     * nothing, and the Appearance tab's whole job is to make a token change visible.
+     * nothing, and the Appearance screen's whole job is to make a token change visible.
      *
      * Repainting rather than forcing `AppCompatDelegate.localNightMode`: that RECREATES the activity,
-     * which drops whatever is typed into the collect form — the exact thing the tab is meant to
+     * which drops whatever is typed into the collect form — the exact thing the screen is meant to
      * demonstrate a restyle does not do.
      */
     fun applyBackdrop(view: View, dark: Boolean) {

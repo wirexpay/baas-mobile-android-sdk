@@ -1,52 +1,78 @@
 package com.wirexapp.baas.example
 
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.wirexapp.baas.cards.core.logging.WirexLogLevel
 import com.wirexapp.baas.cards.core.logging.WirexLogSink
 
 /**
- * Six tabs, the same set every platform has: **Config**, **Reveal**, **Collect**, **3DS**, **Wallet**, **Appearance**.
+ * A list of eight screens, the same set every platform has: **Config**, **Reveal**, **Collect**, **3DS**,
+ * **Wallet**, **Appearance**, **Trade**, **Crypto**. A tap on a row opens that screen; the Up arrow and
+ * Back return to the list.
  *
- * A bottom button bar rather than `BottomNavigationView`: Material would be a dependency this example
- * does not otherwise need, and the point of the screen is the SDK's own views, not the chrome around
- * them.
+ * A list rather than a bottom bar: eight buttons do not fit across a phone. Plain views and the AppCompat
+ * `Toolbar` rather than Material or Compose navigation: those would be dependencies this example does not
+ * otherwise need, and the point of the screen is the SDK's own views, not the chrome around them.
  *
- * Each tab is built once and kept. Rebuilding on every switch would drop what the user has typed into
- * the collect form, and losing a half-entered card by tapping away and back is the worst possible
- * demonstration of a card-entry SDK.
+ * Each screen is built once and kept. Rebuilding on every open would drop what the user has typed into
+ * the collect form, and losing a half-entered card by going back to the list and in again is the worst
+ * possible demonstration of a card-entry SDK.
  */
 class MainActivity : AppCompatActivity() {
 
     private val credentials = HostCredentialProvider()
 
     private lateinit var container: FrameLayout
+    private lateinit var toolbar: Toolbar
+    private lateinit var list: View
     private lateinit var reveal: RevealScreen
     private lateinit var threeDS: ThreeDSScreen
     private lateinit var walletLaunch: com.wirexapp.wallet.example.LaunchScreen
-    private val tabs = mutableListOf<Pair<Button, View>>()
+    private val screens = mutableListOf<Screen>()
+
+    /** A screen of the example: its name, its row on the list, and its content. */
+    private class Screen(val name: String, val title: String, val detail: String, val content: View)
+
+    /** Back returns to the list while a screen is open; on the list, Back leaves the app as usual. */
+    private val backToList = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = showList()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DiagLog.start(this)
 
-        // A `wirexqa://seed?d=<base64url(JSON)>` deep link prefills the Config, so a partner or QA can
-        // arm a device without typing. Applied before the screens configure, so the first configure
+        // A `wirexqa://seed?d=<base64url(JSON)>` deep link prefills the Config, so a test device is set
+        // up without typing. Applied before the screens configure, so the first configure
         // sees it. The example keeps every value in memory only; nothing is persisted.
         applySeedLink(intent)
 
         reveal = RevealScreen(this, credentials)
-        threeDS = ThreeDSScreen(this, intent?.getStringExtra("threeDsUrl").orEmpty())
+        threeDS = ThreeDSScreen(this)
         setContentView(buildLayout())
+        setSupportActionBar(toolbar)
+        onBackPressedDispatcher.addCallback(this, backToList)
+        showList()
+    }
+
+    override fun onSupportNavigateUp(): Boolean {
+        showList()
+        return true
     }
 
     override fun onStart() {
@@ -99,32 +125,36 @@ class MainActivity : AppCompatActivity() {
     private fun buildLayout(): View {
         container = FrameLayout(this)
 
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
         // Config is first: a per-field editor over LiveConfig, the single store the surfaces read. It
         // returns its own keyboard-aware scroller, so it is added directly rather than wrapped again.
-        addTab(bar, "Config", ConfigScreen(this).build())
+        addScreen("config", "Config", "Environment, bearer, owner key, seed link", ConfigScreen(this).build())
         // Each screen wraps its own content in a scroller, so the keyboard handling belongs to the
         // screen that has fields rather than to the container.
-        addTab(bar, "Reveal", Ui.scroller(this, reveal.build()) { currentFocus })
-        addTab(bar, "Collect", Ui.scroller(this, CollectScreen(this, credentials).build()) { currentFocus })
-        // Not in a scroller: the step-up view fills the tab.
-        addTab(bar, "3DS", threeDS.build())
+        addScreen("reveal", "Reveal", "Card details in protected rows", Ui.scroller(this, reveal.build()) { currentFocus })
+        addScreen(
+            "collect", "Collect", "A card typed into the SDK's form",
+            Ui.scroller(this, CollectScreen(this, credentials).build()) { currentFocus },
+        )
+        // Not in a scroller: the step-up view fills the screen.
+        addScreen("threeds", "3DS", "A 3-D Secure step-up", threeDS.build())
         // Wallet top-up (Apple Pay / Google Pay). Part of the same SDK artifact; it resolves the
-        // environment name selected on the Config tab on every use. The checkout opens top-level in a
+        // environment name selected on the Config screen on every use. The checkout opens top-level in a
         // Chrome Custom Tab — Google Pay validates the hosting app's package, which a WebView cannot
         // satisfy — and returns through the https App Link handled in onNewIntent.
         walletLaunch = com.wirexapp.wallet.example.LaunchScreen(
             this,
             com.wirexapp.wallet.example.AppConfig.load(this),
         )
-        addTab(bar, "Wallet", Ui.scroller(this, walletLaunch.build()) { currentFocus })
-        addTab(bar, "Appearance", Ui.scroller(this, AppearanceScreen(this).build()) { currentFocus })
-        // `-e screen config|collect|threeds|wallet|appearance` opens straight onto that tab, for scripted runs.
-        select(listOf("config", "reveal", "collect", "threeds", "wallet", "appearance").indexOf(intent?.getStringExtra("screen")).coerceAtLeast(0))
+        addScreen("wallet", "Wallet", "Top-up through the hosted checkout", Ui.scroller(this, walletLaunch.build()) { currentFocus })
+        addScreen(
+            "appearance", "Appearance", "Colors and fonts of Reveal and Collect",
+            Ui.scroller(this, AppearanceScreen(this).build()) { currentFocus },
+        )
+        addScreen("trade", "Trade", "Account, catalog, quote, trade, orders", Ui.scroller(this, TradeScreen(this).build()) { currentFocus })
+        addScreen("crypto", "Crypto", "Balances, sends, deposit addresses", Ui.scroller(this, CryptoScreen(this).build()) { currentFocus })
+        list = buildList()
+        container.addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        toolbar = Toolbar(this)
 
         var lastImeBottom = 0
         return LinearLayout(this).apply {
@@ -145,6 +175,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 WindowInsetsCompat.CONSUMED
             }
+            addView(toolbar, Ui.matchWidth())
             addView(
                 container,
                 LinearLayout.LayoutParams(
@@ -152,21 +183,10 @@ class MainActivity : AppCompatActivity() {
                     0,
                 ).apply { weight = 1f },
             )
-            addView(bar, Ui.matchWidth())
         }
     }
 
-    private fun addTab(bar: LinearLayout, title: String, content: View) {
-        val index = tabs.size
-        val button = Button(this).apply {
-            text = title
-            textSize = 12f
-            setOnClickListener { select(index) }
-        }
-        bar.addView(
-            button,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT).apply { weight = 1f },
-        )
+    private fun addScreen(name: String, title: String, detail: String, content: View) {
         content.visibility = View.GONE
         container.addView(
             content,
@@ -175,26 +195,104 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        tabs += button to content
+        screens += Screen(name, title, detail, content)
     }
 
-    private fun select(index: Int) {
-        DiagLog.app("tab: ${tabs[index].first.text}")
-        for ((position, tab) in tabs.withIndex()) {
-            val active = position == index
-            tab.second.visibility = if (active) View.VISIBLE else View.GONE
-            tab.first.alpha = if (active) 1f else 0.5f
+    /** The first screen: a row for each screen, in three groups. */
+    private fun buildList(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(16), dp(24))
         }
+        for ((group, names) in GROUPS) {
+            column.addView(
+                TextView(this).apply {
+                    text = group
+                    textSize = 13f
+                    alpha = 0.7f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(4), dp(16), 0, dp(2))
+                },
+                Ui.matchWidth(),
+            )
+            for (name in names) column.addView(row(screens.first { it.name == name }), Ui.matchWidth())
+        }
+        return ScrollView(this).apply { addView(column, Ui.matchWidth()) }
+    }
+
+    private fun row(screen: Screen): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(4), dp(10), dp(4), dp(10))
+        val ripple = TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+        setBackgroundResource(ripple.resourceId)
+        setOnClickListener { show(screen) }
+        addView(
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = screen.title
+                    textSize = 16f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(context).apply {
+                    text = screen.detail
+                    textSize = 13f
+                    alpha = 0.7f
+                })
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT).apply { weight = 1f },
+        )
+        addView(TextView(context).apply {
+            text = "›"
+            textSize = 22f
+            alpha = 0.5f
+        })
+    }
+
+    private fun show(screen: Screen) {
+        DiagLog.app("screen: ${screen.title}")
+        list.visibility = View.GONE
+        for (each in screens) each.content.visibility = if (each === screen) View.VISIBLE else View.GONE
+        supportActionBar?.title = screen.title
+        supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        backToList.isEnabled = true
+    }
+
+    private fun showList() {
+        // A keyboard left open by a screen's field would cover the list.
+        currentFocus?.let { focused ->
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(focused.windowToken, 0)
+            focused.clearFocus()
+        }
+        if (screens.any { it.content.visibility == View.VISIBLE }) DiagLog.app("screen: list")
+        for (each in screens) each.content.visibility = View.GONE
+        list.visibility = View.VISIBLE
+        supportActionBar?.title = "Wirex SDK"
+        supportActionBar?.setDisplayHomeAsUpEnabled(false)
+        backToList.isEnabled = false
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        /** The list's groups and the screens in each, by name. */
+        val GROUPS = listOf(
+            "Setup" to listOf("config"),
+            "Cards" to listOf("reveal", "collect", "threeds", "wallet", "appearance"),
+            "Trade and Crypto" to listOf("trade", "crypto"),
+        )
     }
 }
 
 /**
- * Sends the SDK's diagnostics to logcat and to the Config tab's [DiagLog].
+ * Sends the SDK's diagnostics to logcat and to the Config screen's [DiagLog].
  *
  * Worth having in the example precisely because of what is NOT in it: everything reaching a sink has
  * already been through the redactor, and the collect surface's own log lines carry a profile name and
  * a brand — never a field value. `adb logcat -s WirexSdk` while typing a card is the cheapest way to
- * see that for yourself; "Share log" on the Config tab is the way without adb.
+ * see that for yourself; "Share log" on the Config screen is the way without adb.
  */
 object ConsoleLogSink : WirexLogSink {
     override fun write(level: WirexLogLevel, event: String, fields: Map<String, String>) {

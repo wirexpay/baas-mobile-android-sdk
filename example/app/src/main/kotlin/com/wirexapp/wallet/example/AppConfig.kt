@@ -7,7 +7,7 @@ import com.wirexapp.wallet.topup.WirexWalletAvailabilityCache
 import com.wirexapp.wallet.topup.WirexWalletEnvironment
 
 /**
- * How this example chooses an environment: the NAME selected on the Config tab (`LiveConfig.environment`,
+ * How this example chooses an environment: the NAME selected on the Config screen (`LiveConfig.environment`,
  * `test` / `production`), resolved by `WirexWalletEnvironment.resolve` into the frames origin the SDK
  * build carries on every use. Nothing here is a URL; there is nothing a URL could be passed to.
  *
@@ -26,7 +26,7 @@ class AppConfig private constructor() {
         return try {
             WirexWalletEnvironment.resolve(name) to null
         } catch (unknown: WirexEnvironmentUnavailable.UnknownName) {
-            null to ("The Config tab names an environment this build does not have: \"$name\". " +
+            null to ("The Config screen names an environment this build does not have: \"$name\". " +
                 "Known: ${unknown.known.joinToString(", ")}. The environment is a name, never a URL, " +
                 "and there is no fallback.")
         } catch (notBuilt: WirexEnvironmentUnavailable.NotBuilt) {

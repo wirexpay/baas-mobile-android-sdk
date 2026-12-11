@@ -31,7 +31,7 @@ import com.wirexapp.baas.cards.core.logging.WirexLogging
  *    the session stays ready, because the other fields did load
  *  - capture protection state, reported per row
  *
- * Theme and appearance moved to the Appearance tab, so one tap restyles this screen and the collect
+ * Theme and appearance moved to the Appearance screen, so one tap restyles this screen and the collect
  * form together — which is also the invariant worth watching: a restyle must never unmask a row.
  *
  * What it deliberately CANNOT do, and no amount of example code would change: read a value back.
@@ -42,7 +42,7 @@ class RevealScreen(
     private val credentials: HostCredentialProvider,
 ) {
     // Nullable: the SDK is (re)built lazily from the current environment + chain id, which are read at
-    // CONFIGURE time — so a chain id typed on the Config tab after this screen first appeared has to
+    // CONFIGURE time — so a chain id typed on the Config screen after this screen first appeared has to
     // reconfigure, not just rebuild the session. Null while no environment is resolvable yet.
     private var reveal: WirexReveal? = null
     private var session: WirexRevealSession? = null
@@ -94,7 +94,7 @@ class RevealScreen(
         // The layout is built UNCONDITIONALLY — the SDK is configured lazily in
         // [configureAndCreateSession], which re-runs whenever a Config value changes. An example that
         // returned a dead "unavailable" screen when no chain id was set could never recover once the
-        // chain id was typed on the Config tab, because the chain id is read at configure time.
+        // chain id was typed on the Config screen, because the chain id is read at configure time.
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 24, 32, 32)
@@ -142,12 +142,12 @@ class RevealScreen(
                 },
             ),
         )
-        // Restyled from the Appearance tab, along with the collect form.
+        // Restyled from the Appearance screen, along with the collect form.
         LiveConfig.onAppearanceChanged {
             restyle()
             Ui.applyBackdrop(root, LiveConfig.isDarkMode(activity))
         }
-        // A value typed on the Config tab: reconfigure the SDK (the chain id / environment are read at
+        // A value typed on the Config screen: reconfigure the SDK (the chain id / environment are read at
         // configure time) and rebuild the session as needed. This is also what recovers the screen
         // from "unavailable" once the chain id is supplied.
         LiveConfig.onCredentialsChanged { configureAndCreateSession() }
@@ -174,7 +174,7 @@ class RevealScreen(
     /**
      * (Re)configures the SDK for the current environment + chain id, then opens a session.
      *
-     * The chain id and environment are read at CONFIGURE time, so a value typed on the Config tab must
+     * The chain id and environment are read at CONFIGURE time, so a value typed on the Config screen must
      * reconfigure here — not merely rebuild the session. Recovers from "unavailable" once the chain id
      * is supplied, and avoids needless rebuilds when an unrelated credential (bearer, email) changes.
      */
@@ -188,7 +188,7 @@ class RevealScreen(
             rows.values.forEach { it.release() }
             rows.clear()
             rowContainer.removeAllViews()
-            status.text = "unavailable — ${unavailable.message ?: "set the Chain ID on the Config tab, then it loads"}"
+            status.text = "unavailable — ${unavailable.message ?: "set the Chain ID on the Config screen, then it loads"}"
             DiagLog.err("Reveal unavailable: ${unavailable.message}")
             return
         }
@@ -199,7 +199,7 @@ class RevealScreen(
                 environment = resolved,
                 credentials = credentials,
                 logging = WirexLogging(WirexLogLevel.DEBUG, ConsoleLogSink),
-                // DEV/TEST ONLY, from the Config tab's "Screen capture" switch: off by default, so the
+                // DEV/TEST ONLY, from the Config screen's "Screen capture" switch: off by default, so the
                 // rows draw under FLAG_SECURE and screenshots are black. Never ship it on to cardholders.
                 dangerouslyDisableScreenProtection = LiveConfig.isScreenProtectionDisabled,
             )

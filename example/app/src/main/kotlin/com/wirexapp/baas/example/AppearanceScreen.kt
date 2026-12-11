@@ -35,7 +35,7 @@ class AppearanceScreen(private val activity: AppCompatActivity) {
 
     private class Preset(
         val name: String,
-        /** What it is here to demonstrate. Shown under the button, so the tab teaches the vocabulary. */
+        /** What it is here to demonstrate. Shown under the button, so the screen teaches the vocabulary. */
         val exercises: String,
         val light: Map<String, Any>,
         val dark: Map<String, Any>,

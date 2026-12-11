@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// The published SDK version this example resolves.
-val sdkVersion = "0.3.15"
+// The published SDK version this example resolves, from Maven Central.
+val sdkVersion = "0.4.7"
 
 android {
     namespace = "com.wirexapp.baas.example"
@@ -29,7 +29,15 @@ android {
     }
 
     kotlinOptions { jvmTarget = "17" }
-    sourceSets { getByName("main") { java.srcDirs("src/main/kotlin") } }
+    sourceSets {
+        getByName("main") { java.srcDirs("src/main/kotlin") }
+        getByName("test") { java.srcDirs("src/test/kotlin") }
+    }
+}
+
+// The Android binding's loader runs first and cannot load on the JVM, so unit tests take the JVM one.
+configurations.matching { it.name.contains("UnitTest") }.configureEach {
+    exclude(group = "fr.acinq.secp256k1", module = "secp256k1-kmp-jni-android")
 }
 
 dependencies {
@@ -40,4 +48,13 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     // The wallet checkout opens top-level in a Chrome Custom Tab (CustomTabsIntent).
     implementation("androidx.browser:browser:1.8.0")
+    // TestSigner only: the example signs with a test user's key. The SDK itself holds no key.
+    implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android") { version { strictly("0.19.0") } }
+    implementation("org.kotlincrypto.hash:sha3") { version { strictly("0.7.0") } }
+
+    testImplementation("junit:junit:4.13.2")
+    // The real org.json for unit tests: android.jar has only stubs. The bearer's claims are read with it.
+    testImplementation("org.json:json:20240303")
+    testImplementation("fr.acinq.secp256k1:secp256k1-kmp-jni-jvm") { version { strictly("0.19.0") } }
+    testImplementation("fr.acinq.secp256k1:secp256k1-kmp") { version { strictly("0.19.0") } }
 }
