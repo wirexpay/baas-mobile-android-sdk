@@ -109,7 +109,9 @@ class ConfigScreen(private val activity: AppCompatActivity) {
             if (input.text.toString() != value) setQuietly(input, value)
         }
         syncEnvironmentChips()
-        captureSwitch.isChecked = !LiveConfig.isScreenProtectionDisabled
+        // Set quietly: the switch's own listener would turn a seeded value into a typed one.
+        syncing = true
+        try { captureSwitch.isChecked = !LiveConfig.isScreenProtectionDisabled } finally { syncing = false }
         refreshStatus()
     }
 
@@ -214,8 +216,11 @@ class ConfigScreen(private val activity: AppCompatActivity) {
         captureSwitch = SwitchCompat(activity).apply {
             isChecked = !LiveConfig.isScreenProtectionDisabled
             setOnCheckedChangeListener { _, protect ->
+                if (syncing) return@setOnCheckedChangeListener
                 DiagLog.config("screen-capture protection ${if (protect) "on" else "off"}")
-                LiveConfig.setCredential("disableScreenProtection", if (protect) "" else "true")
+                // SECURITY: On is written as "false", not cleared: a cleared typed value would show a seed link's
+                // "true" again, and the card data would be capturable while the switch says On.
+                LiveConfig.setCredential("disableScreenProtection", if (protect) "false" else "true")
             }
         }
         row.addView(captureSwitch, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })

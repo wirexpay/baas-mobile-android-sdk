@@ -346,6 +346,12 @@ object LiveConfig {
 /** What a Config value looks like in the log. A key shows its form only, a bearer its claims, any other value
  *  itself with addresses and long tokens cut; spaces around a value are flagged, since they break a paste. */
 object ConfigValueLog {
+    /** Unix seconds as ISO 8601 in UTC. java.time needs API 26, and the example runs from API 23. */
+    private fun isoUtc(seconds: Long): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.ROOT)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .format(java.util.Date(seconds * 1000))
+
     fun shown(key: String, value: String): String {
         val trimmed = value.trim()
         val spaces = if (trimmed == value) "" else " (spaces around the value)"
@@ -359,13 +365,22 @@ object ConfigValueLog {
             if (parts.size == 3) {
                 try {
                     val claims = org.json.JSONObject(String(android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)))
-                    val exp = claims.optLong("exp", 0L).takeIf { it > 0 }?.let { java.time.Instant.ofEpochSecond(it).toString() } ?: "?"
+                    val exp = claims.optLong("exp", 0L).takeIf { it > 0 }?.let(::isoUtc) ?: "?"
                     return "<jwt ${value.length} chars iss=${claims.optString("iss", "?")} company=${claims.optString("company_id", "-")} " +
                         "chain=${claims.optString("chain_id", "-")} exp=$exp>$spaces"
                 } catch (_: Exception) {}
             }
             return "<${value.length} chars, not a JWT>$spaces"
         }
+        // A checkout token is a secret whatever its shape: its length only.
+        if ("checkouttoken" in lower) return "<${value.length} chars>$spaces"
+        // The 3DS URL carries the backend's session in its query: its origin only, as the 3DS screen logs it.
+        if ("threedsurl" in lower) {
+            val origin = runCatching { java.net.URI(trimmed) }.getOrNull()?.takeIf { it.scheme != null && it.host != null }
+            return "${origin?.let { "${it.scheme}://${it.host}" } ?: "<not a url>"} (${value.length} chars)$spaces"
+        }
+        // Personal data: its length only.
+        if ("email" in lower || "cardholder" in lower) return "<${value.length} chars>$spaces"
         val shown = trimmed
             .replace(Regex("0x[0-9a-fA-F]{40}")) { "${it.value.take(6)}…${it.value.takeLast(4)}" }
             .replace(Regex("[A-Za-z0-9+/_=-]{48,}")) { "<token ${it.value.length} chars>" }

@@ -48,7 +48,10 @@ object WalletLogin {
         val signer = signer() ?: throw LoginException("ownerKey is not a 32-byte secp256k1 key")
         val companyId = LiveConfig.credential("companyId").ifEmpty { throw LoginException("companyId is required for the login") }
         val chainId = LiveConfig.credential("chainId").ifEmpty { throw LoginException("chainId is required for the login") }
-        val scope = listOf(LiveConfig.environment, chainId, companyId, signer.address)
+        // SECURITY: the host is checked before the cache, so an empty or plain-http field is reported, and it is part
+        // of the scope, so a bearer minted on one host is never sent to another.
+        val url = loginUrl(LiveConfig.credential("baasApiUrl"))
+        val scope = listOf(LiveConfig.environment, chainId, companyId, signer.address, url)
         val now = System.currentTimeMillis() / 1000
         minted?.takeIf { it.scope == scope && it.expiresAt - 60 > now }?.let { return it.token }
 
@@ -59,7 +62,7 @@ object WalletLogin {
             .put("message_signature", signature)
             .put("nonce", nonce)
             .toString()
-        val reply = post(loginUrl(LiveConfig.credential("baasApiUrl")), body, companyId, chainId)
+        val reply = post(url, body, companyId, chainId)
         val token = reply.optString("access_token").ifEmpty { throw LoginException("login answered no access_token") }
         minted = Minted(scope, token, reply.optLong("expires_at"))
         DiagLog.config("login: bearer minted from ownerKey (${token.length} chars)")

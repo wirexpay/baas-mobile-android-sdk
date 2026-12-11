@@ -37,6 +37,8 @@ class CryptoScreen(private val activity: AppCompatActivity) {
 
     private val session = CryptoSession()
     private val held = HeldQuotes()
+    /** Moves on each new surface, so a call that started before it shows nothing and holds no quote. */
+    private var epoch = 0
     private var busy: String? = null
 
     private var network = "BASE"
@@ -146,6 +148,7 @@ class CryptoScreen(private val activity: AppCompatActivity) {
     /** A new surface for a new config clears everything the old one showed, its held quotes included. */
     private fun refreshSession() {
         if (session.refresh()) {
+            epoch++
             balances = null; quote = null; result = null; status = null; pending = null; deposit = null
             held.clear()
             steps.clear()
@@ -155,22 +158,29 @@ class CryptoScreen(private val activity: AppCompatActivity) {
         render()
     }
 
-    /** Runs one engine call at a time; a failure shows its reason, never a guess. */
-    private fun run(label: String, call: suspend (WirexCrypto) -> Unit) {
+    /**
+     * Runs one engine call at a time, on the surface and the environment it was built for; a failure shows its reason,
+     * never a guess. `live` turns false when the config builds another surface: the call's result, steps and failure
+     * then go to the log only, and it holds no quote. The screen stays busy until the call ends.
+     */
+    private fun run(label: String, call: suspend (WirexCrypto, String, () -> Boolean) -> Unit) {
         val crypto = session.crypto ?: return
         if (busy != null) return
+        val environment = session.environment
+        val at = epoch
+        val live = { at == epoch }
         busy = label
         errorLine.text = ""
         DiagLog.tap("Crypto: $label")
         render()
         activity.lifecycleScope.launch {
             try {
-                call(crypto)
-                DiagLog.app("crypto: $label done")
+                call(crypto, environment, live)
+                DiagLog.app(if (live()) "crypto: $label done" else "crypto: $label done after a config change, not shown")
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 val text = "$label: ${if (failure is CapRefused) failure.message else TradeFormat.describe(failure)}"
-                errorLine.text = text
+                if (live()) errorLine.text = text
                 DiagLog.err(text)
             } finally {
                 busy = null
@@ -179,11 +189,14 @@ class CryptoScreen(private val activity: AppCompatActivity) {
         }
     }
 
-    private val onStep: (WirexCryptoStepEvent) -> Unit = { event ->
+    /** The steps of a call. After a config change they go to the log only. */
+    private fun stepsFor(live: () -> Boolean): (WirexCryptoStepEvent) -> Unit = { event ->
         activity.runOnUiThread {
-            steps += event
-            renderSend()
             DiagLog.app("crypto step ${event.step.wire} ${event.state.wire}")
+            if (live()) {
+                steps += event
+                renderSend()
+            }
         }
     }
 
@@ -205,25 +218,32 @@ class CryptoScreen(private val activity: AppCompatActivity) {
         }
     }
 
-    private fun readBalances() = run("Read balances") {
-        val rows = it.balances()
+    private fun readBalances() = run("Read balances") { crypto, _, live ->
+        val rows = crypto.balances()
+        DiagLog.sdk("crypto: ${rows.size} balances: ${rows.joinToString(", ") { r -> r.symbol }}")
+        if (!live()) return@run
         balances = rows
         renderBalances()
-        DiagLog.sdk("crypto: ${rows.size} balances: ${rows.joinToString(", ") { r -> r.symbol }}")
     }
 
     private fun getQuote() {
-        typedRefusal()?.let { errorLine.text = "Get quote $it"; return }
+        typedRefusal()?.let {
+            // A refused ask leaves nothing to send: the last quote was for other terms. Resume still finds it.
+            quote = null; renderQuote()
+            errorLine.text = "Get quote $it"
+            return
+        }
         // A decimal comma reads as a dot: the SDK takes only `0.02`.
         val typed = amount.text.toString().trim()
         val text = TradeGuards.typedAmount(typed)
         if (text != typed) DiagLog.app("crypto: amount \"$typed\" read as $text")
-        run("Get quote") {
+        run("Get quote") { crypto, _, live ->
             quote = null; renderQuote()
             DiagLog.sdk("crypto: quote ask $network ${token.text.toString().trim()} amount $text to ${ConfigValueLog.shown("to", recipient.text.toString())} provider ${provider?.wire ?: "any"}")
-            val made = it.quoteSend(recipient.text.toString(), network, token.text.toString().trim(), text, provider)
+            val made = crypto.quoteSend(recipient.text.toString(), network, token.text.toString().trim(), text, provider)
             DiagLog.sdk("crypto: quote ${TradeGuards.shortId(made.sendId)} rail ${made.rail.wire} amount ${made.amount} fee ${made.fee} " +
                 "arrives ${made.arrives} pays ${made.payUnits}${if (made.unwrap == null) "" else " unwrapping"} until ${made.validUntil}")
+            if (!live()) return@run
             quote = made
             held.hold(made)
             renderQuote()
@@ -234,13 +254,12 @@ class CryptoScreen(private val activity: AppCompatActivity) {
     private fun send() {
         val current = quote ?: return
         if (session.readOnly) { errorLine.text = "Send: ${TradeIdentity.READ_ONLY}"; return }
-        run("Send") {
+        run("Send") { crypto, environment, live ->
             // SECURITY: the 10 USD cap is checked again at the tap, on what the quote sends leaves.
-            capRefusal(it, current)?.let { refusal -> throw CapRefused(refusal) }
+            capRefusal(crypto, environment, current, live)?.let { refusal -> throw CapRefused(refusal) }
             steps.clear(); result = null; status = null; renderSend()
-            val sent = it.send(current, onStep)
-            result = sent
-            renderSend()
+            val sent = crypto.send(current, stepsFor(live))
+            if (live()) { result = sent; renderSend() }
             DiagLog.sdk("crypto: sent ${TradeGuards.shortId(sent.sendId)} rail ${sent.rail.wire}" +
                 (sent.transactionHash?.let { h -> " tx ${TradeGuards.shortId(h)}" } ?: ""))
         }
@@ -248,26 +267,34 @@ class CryptoScreen(private val activity: AppCompatActivity) {
 
     private fun checkDelivery() {
         val current = result ?: return
-        run("Check delivery") { status = it.sendStatus(current); renderSend() }
+        run("Check delivery") { crypto, _, live ->
+            val read = crypto.sendStatus(current)
+            if (live()) { status = read; renderSend() }
+        }
     }
 
-    private fun loadPending() = run("Load pending") { pending = it.pendingSends(); renderPending() }
+    private fun loadPending() = run("Load pending") { crypto, _, live ->
+        val rows = crypto.pendingSends()
+        if (live()) { pending = rows; renderPending() }
+    }
 
     private fun resume(row: WirexPendingSend) {
         val quoteForRow = held.forHash(row.hash) ?: return
         if (session.readOnly) { errorLine.text = "Resume: ${TradeIdentity.READ_ONLY}"; return }
-        run("Resume") {
+        run("Resume") { crypto, environment, live ->
             // SECURITY: a resume still sends the execute, so the same cap applies to the held quote.
-            capRefusal(it, quoteForRow)?.let { refusal -> throw CapRefused(refusal) }
+            capRefusal(crypto, environment, quoteForRow, live)?.let { refusal -> throw CapRefused(refusal) }
             steps.clear(); result = null; status = null; renderSend()
-            result = it.resumeSend(quoteForRow.sendId, quoteForRow, onStep)
-            renderSend()
+            val resumed = crypto.resumeSend(quoteForRow.sendId, quoteForRow, stepsFor(live))
+            if (live()) { result = resumed; renderSend() }
         }
     }
 
-    private fun getDeposit() = run("Get deposit address") {
+    private fun getDeposit() = run("Get deposit address") { crypto, _, live ->
         deposit = null; renderDeposit()
-        val made = it.depositAddress(family)
+        val made = crypto.depositAddress(family)
+        // SECURITY: an address read for the old identity is never shown under the new one.
+        if (!live()) return@run
         deposit = made
         renderDeposit()
         DiagLog.sdk("crypto: deposit ${made.family} with ${made.networks.size} networks")
@@ -284,16 +311,21 @@ class CryptoScreen(private val activity: AppCompatActivity) {
         return TradeGuards.refuseSend(LiveConfig.environment, token.text.toString(), TradeGuards.usdTextCents(TradeGuards.typedAmount(amount.text.toString())))
     }
 
-    /** The cap on what [subject] leaves, read against fresh balances, so its symbol and decimals are the account's own. */
-    private suspend fun capRefusal(crypto: WirexCrypto, subject: WirexSendQuote): String? {
+    /**
+     * The cap on what [subject] leaves, read against fresh balances, so its symbol and decimals are the account's own,
+     * in [environment], the one the surface was built for. A config change during the read stops the call before it
+     * sends.
+     */
+    private suspend fun capRefusal(crypto: WirexCrypto, environment: String, subject: WirexSendQuote, live: () -> Boolean): String? {
         val rows = crypto.balances()
+        if (!live()) return "the config changed while the balances were read: nothing was sent"
         balances = rows
         renderBalances()
         val leaves = TradeGuards.sendLeaves(
             subject.unwrap?.token, subject.unwrap?.units, subject.payToken, subject.payUnits,
             rows.map { TradeGuards.BalanceRow(it.token, it.symbol, it.decimals) },
         )
-        return TradeGuards.refuseSend(LiveConfig.environment, leaves.symbol, leaves.cents)
+        return TradeGuards.refuseSend(environment, leaves.symbol, leaves.cents)
     }
 
     // ── Rendering ────────────────────────────────────────────────────────────────

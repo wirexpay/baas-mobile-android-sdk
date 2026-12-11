@@ -3,6 +3,7 @@ package com.wirexapp.baas.example
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
 
@@ -114,5 +115,23 @@ class TradeGuardsTest {
         val leaves = TradeGuards.sendLeaves(wusd.token, "1", usdc.token, "1", listOf(usdc))
         assertEquals(TradeGuards.Leaves("", null), leaves)
         assertNotNull(TradeGuards.refuseSend("production", leaves.symbol, leaves.cents))
+    }
+
+    @Test fun resumeChecksTheHeldQuoteOfTheOrderTransferFeeIncluded() {
+        val arc = "5042002"
+        assertNotNull(TradeGuards.refuseResume("production", cents(999), true, "fundRequest", TradeGuards.HeldQuote(cents(1001)), arc))
+        assertNull(TradeGuards.refuseResume("production", cents(900), true, "fundRequest", TradeGuards.HeldQuote(cents(902)), arc))
+    }
+
+    @Test fun anArcBuyWithItsFundingAheadAndNoQuoteIsRefusedAsItsFeeIsNotKnown() {
+        val refusal = TradeGuards.refuseResume("production", cents(999), true, "fundExecute", null, "5042002")
+        assertTrue(refusal.orEmpty(), refusal.orEmpty().contains("transfer fee"))
+    }
+
+    @Test fun aBaseBuyOrABuyPastItsFundingResumesOnItsOwnTerms() {
+        assertNull(TradeGuards.refuseResume("production", cents(999), true, "fundRequest", null, "8453"))
+        assertNull(TradeGuards.refuseResume("production", cents(999), true, "awaitOrder", null, "5042002"))
+        assertNotNull(TradeGuards.refuseResume("production", cents(1001), true, "awaitOrder", null, "5042002"))
+        assertNull(TradeGuards.refuseResume("test", cents(9999), true, "fundRequest", null, "5042002"))
     }
 }

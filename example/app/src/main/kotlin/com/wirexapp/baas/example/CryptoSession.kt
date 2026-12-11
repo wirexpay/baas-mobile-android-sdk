@@ -22,14 +22,23 @@ class CryptoSession {
     var readOnly: Boolean = false
         private set
 
+    /** The environment the surface was built for. The caps read it, not the config, which can change while a call runs. */
+    var environment: String = "test"
+        private set
+
     /** Reads the config again. True when the surface was rebuilt, so the screen clears what the old one showed. */
     fun refresh(): Boolean {
         val environment = LiveConfig.environment
         val identity = TradeIdentity.current()
         val missing = TradeSession.problems(environment, identity)
-        val next = listOf(environment, identity.chainId, identity.signer?.address, identity.readOnly.toString(), missing)
+        // The company and the host the login names are part of the key: what a screen shows belongs to them too.
+        val next = listOf(
+            environment, identity.chainId, identity.signer?.address, identity.readOnly.toString(), missing,
+            LiveConfig.credential("companyId"), LiveConfig.credential("baasApiUrl").trim(),
+        )
         if (next == key) return false
         key = next
+        this.environment = environment
         crypto = null
         problem = missing
         readOnly = identity.readOnly

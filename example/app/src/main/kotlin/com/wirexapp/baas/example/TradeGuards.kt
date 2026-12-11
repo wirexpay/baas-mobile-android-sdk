@@ -58,6 +58,32 @@ object TradeGuards {
         return null
     }
 
+    /** The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee. */
+    private val BEFORE_FUNDING = setOf("store", "submit", "fundRequest", "fundExecute")
+
+    /** Base, where a buy's funding is a plain transfer with no fee. */
+    private const val BASE_CHAIN_ID = "8453"
+
+    /** The worth of the quote that made an open order, transfer fee included. Null [cents]: unreadable. */
+    data class HeldQuote(val cents: BigInteger?)
+
+    /**
+     * Before Resume. An open order carries no transfer fee, so the quote that made the order ([held]), when this run
+     * holds it, is checked instead, fee included. Without that quote, a production buy whose funding is still ahead on
+     * Arc is refused: the CCTP fee the funding adds cannot be read from the order.
+     */
+    fun refuseResume(environment: String, orderCents: BigInteger?, isBuy: Boolean, nextStep: String?, held: HeldQuote?, chainId: String): String? {
+        if (environment != "production") return null
+        if (held != null) return refuseWorth(environment, held.cents)
+        refuseWorth(environment, orderCents)?.let { return it }
+        val fundingAhead = isBuy && nextStep != null && nextStep in BEFORE_FUNDING
+        return if (fundingAhead && chainId.trim() != BASE_CHAIN_ID) {
+            "refused: the transfer fee of this production Arc buy is not known; resume it with the quote that made it, in the same run"
+        } else {
+            null
+        }
+    }
+
     /** USD value per unit of each token a production send may move: EUR overstated, so the cap caps at 8. */
     private val SEND_RATES: Map<String, Pair<BigInteger, BigInteger>> = mapOf(
         "USDC" to (BigInteger.ONE to BigInteger.ONE),

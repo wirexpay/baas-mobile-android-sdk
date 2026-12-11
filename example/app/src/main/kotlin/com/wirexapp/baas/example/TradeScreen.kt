@@ -59,8 +59,11 @@ class TradeScreen(private val activity: AppCompatActivity) {
 
     /** The open orders' own state: they read while another call runs, one read at a time. */
     private val ordersRefresh = OpenOrdersRefresh()
-    /** Moves on each new trade, so a read that started before it shows nothing. */
-    private var ordersEpoch = 0
+    /** Moves on each new trade, so a call or a read that started before it shows nothing. */
+    private var epoch = 0
+    /** Every quote this run made, in memory only, so Resume finds the quote of its own order: its transfer fee, and
+     *  the terms the SDK carries the order on with. */
+    private val madeQuotes = mutableListOf<WirexTradeQuote>()
     /** Execute or Resume runs: the list reads on its timer even before it shows the order. */
     private var trading = false
 
@@ -203,8 +206,9 @@ class TradeScreen(private val activity: AppCompatActivity) {
             steps.clear()
             priceChart.removeAllViews()
             listOf(accountError, catalogError, marketError, quoteError, tradeError, ordersError, ordersRead).forEach { it.text = "" }
+            madeQuotes.clear()
             ordersRefresh.reset()
-            ordersEpoch++
+            epoch++
             renderAccount(); renderCatalog(); renderQuote(); renderSteps(); renderOrders()
         }
         render()
@@ -248,13 +252,13 @@ class TradeScreen(private val activity: AppCompatActivity) {
             return
         }
         if (!ordersRefresh.begin()) return
-        val epoch = ordersEpoch
+        val at = epoch
         render()
         activity.lifecycleScope.launch {
             var listed: Int? = null
             try {
                 val open = trade.openOrders()
-                if (epoch == ordersEpoch) {
+                if (at == epoch) {
                     listed = open.size
                     val line = "trade: ${open.size} open orders" + open.joinToString("") { o ->
                         "; ${TradeGuards.shortId(o.orderId)} ${o.side.wire} ${o.status} next ${o.nextStep?.wire ?: "-"}"
@@ -268,7 +272,7 @@ class TradeScreen(private val activity: AppCompatActivity) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 val reason = TradeFormat.describe(failure)
                 ordersRefresh.logLine("trade: open orders failed: $reason", force = manual)?.let { DiagLog.err(it) }
-                if (epoch == ordersEpoch) showOrdersRead("$reason · ${OpenOrdersRefresh.clock(Date())}", failed = true)
+                if (at == epoch) showOrdersRead("$reason · ${OpenOrdersRefresh.clock(Date())}", failed = true)
             } finally {
                 val again = ordersRefresh.end(listed)
                 render()
@@ -288,22 +292,28 @@ class TradeScreen(private val activity: AppCompatActivity) {
         readOrders()
     }
 
-    /** Runs one engine call at a time; a failure shows its reason in [error], never a guess. */
-    private fun run(label: String, error: TextView, call: suspend (WirexTrade) -> Unit) {
+    /**
+     * Runs one engine call at a time; a failure shows its reason in [error], never a guess. `live` turns false when the
+     * config builds another trade: the call's result, steps and failure then go to the log only, so nothing of the old
+     * trade shows under the new identity. The screen stays busy until the call ends.
+     */
+    private fun run(label: String, error: TextView, call: suspend (WirexTrade, () -> Boolean) -> Unit) {
         val trade = session.trade ?: return
         if (busy != null) return
+        val at = epoch
+        val live = { at == epoch }
         busy = label
         error.text = ""
         DiagLog.tap("Trade: $label")
         render()
         activity.lifecycleScope.launch {
             try {
-                call(trade)
-                DiagLog.app("trade: $label done")
+                call(trade, live)
+                DiagLog.app(if (live()) "trade: $label done" else "trade: $label done after a config change, not shown")
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 val text = "$label: ${TradeFormat.describe(failure)}"
-                error.text = text
+                if (live()) error.text = text
                 DiagLog.err(text)
             } finally {
                 busy = null
@@ -312,13 +322,16 @@ class TradeScreen(private val activity: AppCompatActivity) {
         }
     }
 
-    private val onStep: (WirexTradeStepEvent) -> Unit = { event ->
+    /** The steps of a call. After a config change they go to the log only. */
+    private fun stepsFor(live: () -> Boolean): (WirexTradeStepEvent) -> Unit = { event ->
         activity.runOnUiThread {
-            steps += event
-            renderSteps()
             DiagLog.app("trade step ${event.step.wire} ${event.state.wire}${event.status?.let { " $it" } ?: ""}")
-            // A step of an order moves the order on: the list reads it again.
-            if (event.orderId != null) readOrders()
+            if (live()) {
+                steps += event
+                renderSteps()
+                // A step of an order moves the order on: the list reads it again.
+                if (event.orderId != null) readOrders()
+            }
         }
     }
 
@@ -340,12 +353,13 @@ class TradeScreen(private val activity: AppCompatActivity) {
         }
     }
 
-    private fun readAccount() = run("Read account", accountError) {
-        val read = it.account()
-        account = read
-        renderAccount()
+    private fun readAccount() = run("Read account", accountError) { trade, live ->
+        val read = trade.account()
         val cash = read.cash?.let { c -> TradeFormat.formatUnits(c.units, c.decimals) } ?: "none"
         DiagLog.sdk("trade: account chain ${read.chainId}, set up ${if (read.isSetUp) "yes" else "no"}, ${read.holdings.size} holdings, cash $cash")
+        if (!live()) return@run
+        account = read
+        renderAccount()
     }
 
     private fun setUpAccount() {
@@ -353,19 +367,29 @@ class TradeScreen(private val activity: AppCompatActivity) {
         setUpAccountSigned()
     }
 
-    private fun setUpAccountSigned() = run("Set up account", accountError) {
+    private fun setUpAccountSigned() = run("Set up account", accountError) { trade, live ->
         steps.clear(); renderSteps()
-        account = it.setUpAccount(onStep)
+        val made = trade.setUpAccount(stepsFor(live))
+        if (!live()) return@run
+        account = made
         renderAccount()
     }
 
-    private fun loadCatalog() = run("Load catalog", catalogError) { trade ->
+    private fun loadCatalog() = run("Load catalog", catalogError) { trade, live ->
         val items = trade.catalog()
+        if (!live()) return@run
         prices = null
         chartFor = null
         marketError.text = ""
-        // Prices are not part of the SDK: a failed read leaves the catalog as it is, and says which read failed.
-        val found = MarketData.loadPrices(MarketData.request(TradeIdentity.current().chainId), items.map { it.symbol to it.market.wire })
+        // Prices are not part of the SDK: a failed read, or no BaaS API URL to read from, leaves the catalog as it is,
+        // and says which read failed.
+        val found = try {
+            MarketData.loadPrices(MarketData.request(TradeIdentity.current().chainId), items.map { it.symbol to it.market.wire })
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            MarketData.CatalogPrices(emptyMap(), listOf(TradeFormat.describe(failure)))
+        }
+        if (!live()) return@run
         prices = found.prices
         val priced = found.prices.values.count { it.price != null }
         if (found.problems.isEmpty()) {
@@ -399,33 +423,43 @@ class TradeScreen(private val activity: AppCompatActivity) {
             return
         }
         priceChart.addView(Ui.caption(activity, "loading the chart…"))
-        run("Chart ${item.symbol}", catalogError) {
+        run("Chart ${item.symbol}", catalogError) { _, live ->
             try {
                 val points = MarketData.loadHistory(MarketData.request(TradeIdentity.current().chainId), id, price.scale)
-                PriceChart.render(priceChart, item.symbol, points)
+                if (live()) PriceChart.render(priceChart, item.symbol, points)
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                priceChart.removeAllViews()
-                priceChart.addView(Ui.caption(activity, "chart: ${failure.message ?: failure.javaClass.simpleName}"))
+                if (live()) {
+                    priceChart.removeAllViews()
+                    priceChart.addView(Ui.caption(activity, "chart: ${failure.message ?: failure.javaClass.simpleName}"))
+                }
             }
         }
     }
 
     private fun getQuote() {
-        typedRefusal()?.let { buyRefusal.text = it; return }
+        typedRefusal()?.let {
+            // A refused ask leaves nothing to execute: the last quote was for other terms. Resume still finds it.
+            quote = null; renderQuote()
+            buyRefusal.text = it
+            return
+        }
         // A decimal comma reads as a dot: the SDK takes only `0.02`.
         val typed = amount.text.toString().trim()
         val text = TradeGuards.typedAmount(typed)
         if (text != typed) DiagLog.app("trade: amount \"$typed\" read as $text")
         val sym = symbol.text.toString().trim()
-        run("Get quote", quoteError) {
+        run("Get quote", quoteError) { trade, live ->
             quote = null; renderQuote()
             DiagLog.sdk("trade: quote ask ${market.wire} ${side.wire} $sym amount $text")
-            val made = it.quote(market, side, sym, text)
+            val made = trade.quote(market, side, sym, text)
             DiagLog.sdk("trade: quote order ${TradeGuards.shortId(made.orderId)} in ${made.amountIn}/${made.tokenInDecimals} " +
                 "out ${made.estimatedAmountOut} min ${made.minimumAmountOut}/${made.tokenOutDecimals} fee ${made.feeAmount} " +
                 "transfer ${made.transferFee ?: "-"} ${made.executionMethod} until ${made.validUntil}")
+            if (!live()) return@run
             quote = made
+            madeQuotes.removeAll { q -> q.orderId == made.orderId }
+            madeQuotes += made
             renderQuote()
         }
     }
@@ -435,12 +469,12 @@ class TradeScreen(private val activity: AppCompatActivity) {
         if (session.readOnly) { tradeError.text = "Execute: ${TradeIdentity.READ_ONLY}"; return }
         // SECURITY: the 10 USD cap is checked again at the tap, on the quote execute is handed.
         refusalOf(current)?.let { tradeError.text = "Execute $it"; return }
-        run("Execute", tradeError) {
+        run("Execute", tradeError) { trade, live ->
             trading = true
             try {
                 steps.clear(); order = null; renderSteps()
-                order = it.execute(current, onStep)
-                renderSteps()
+                val made = trade.execute(current, stepsFor(live))
+                if (live()) { order = made; renderSteps() }
             } finally {
                 tradeEnded()
             }
@@ -449,15 +483,19 @@ class TradeScreen(private val activity: AppCompatActivity) {
 
     private fun resume(open: WirexTradeOpenOrder) {
         if (session.readOnly) { ordersError.text = "Resume: ${TradeIdentity.READ_ONLY}"; return }
-        // SECURITY: a resume can still fund an order, so the same cap applies to the order's own terms.
-        TradeGuards.refuseWorth(LiveConfig.environment, worthOf(open))?.let { ordersError.text = "Resume $it"; return }
-        val known = quote?.takeIf { it.orderId == open.orderId }
-        run("Resume", ordersError) {
+        val known = madeQuotes.lastOrNull { it.orderId == open.orderId }
+        // SECURITY: a resume can still fund an order: the cap of Execute, with the transfer fee of the quote that made
+        // the order (see refuseResume).
+        TradeGuards.refuseResume(
+            LiveConfig.environment, worthOf(open), open.side == WirexTradeSide.BUY, open.nextStep?.wire,
+            known?.let { TradeGuards.HeldQuote(worthOf(it)) }, TradeIdentity.current().chainId,
+        )?.let { ordersError.text = "Resume $it"; return }
+        run("Resume", ordersError) { trade, live ->
             trading = true
             try {
                 steps.clear(); order = null; renderSteps()
-                order = it.resume(open.orderId, known, onStep)
-                renderSteps()
+                val made = trade.resume(open.orderId, known, stepsFor(live))
+                if (live()) { order = made; renderSteps() }
             } finally {
                 tradeEnded()
             }
