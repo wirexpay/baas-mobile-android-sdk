@@ -207,7 +207,7 @@ class CryptoScreen(private val activity: AppCompatActivity) {
         render()
         activity.lifecycleScope.launch {
             try {
-                WalletLogin.bearer()
+                WalletLogin.bearer(session.snapshot)
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 errorLine.text = "Sign in: ${failure.message ?: failure.javaClass.simpleName}"

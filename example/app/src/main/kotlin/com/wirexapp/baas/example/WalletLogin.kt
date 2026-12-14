@@ -12,17 +12,35 @@ import java.net.URL
 class LoginException(message: String) : Exception(message)
 
 /**
- * The bearer for the Trade screen: a pasted `bearer` wins, otherwise a wallet-signature login with `ownerKey`.
- * The minted token stays in memory until a minute before it expires.
+ * The bearer for the Trade and Crypto screens: a pasted `bearer` wins, otherwise a wallet-signature login with
+ * `ownerKey`. The minted tokens stay in memory, one per login scope, until a minute before each expires.
  */
 object WalletLogin {
 
     private const val TEMPLATE = "I, owner of account %s confirm that I request access token for company %s on chain %s at %d"
 
-    private data class Minted(val scope: List<String>, val token: String, val expiresAt: Long)
+    /** The Config screen's values a bearer comes from, taken at one moment. */
+    data class Snapshot(
+        val environment: String,
+        val bearer: String,
+        val ownerKey: String,
+        val companyId: String,
+        val chainId: String,
+        val baasApiUrl: String,
+    ) {
+        companion object {
+            fun current(): Snapshot = Snapshot(
+                LiveConfig.environment, LiveConfig.credential("bearer"), LiveConfig.credential("ownerKey"),
+                LiveConfig.credential("companyId"), LiveConfig.credential("chainId"), LiveConfig.credential("baasApiUrl"),
+            )
+        }
+    }
+
+    private data class Minted(val token: String, val expiresAt: Long)
 
     private val mutex = Mutex()
-    private var minted: Minted? = null
+    // One token per login scope, so a trade or a send of one config never evicts the bearer of another that still runs.
+    private val minted = java.util.concurrent.ConcurrentHashMap<List<String>, Minted>()
 
     /** The signer `ownerKey` makes, or null when it is empty or not a key. */
     fun signer(): TestSigner? = LiveConfig.credential("ownerKey").takeIf { it.isNotEmpty() }?.let(TestSigner::fromHex)
@@ -31,29 +49,45 @@ object WalletLogin {
     fun message(owner: String, companyId: String, chainId: String, nonce: Long): String =
         String.format(java.util.Locale.ROOT, TEMPLATE, owner, companyId, chainId, nonce)
 
-    suspend fun bearer(): String {
-        LiveConfig.credential("bearer").takeIf { it.isNotEmpty() }?.let { return it }
-        return mutex.withLock { minted() }
+    /** The bearer the Config screen gives now, for a call outside the SDK surfaces, such as Sign in. */
+    suspend fun bearer(): String = bearer(Snapshot.current())
+
+    /** The bearer of one [snapshot]. A `WirexTrade` or `WirexCrypto` keeps the one of the snapshot it was built from,
+     *  so a call that still runs after a Config change never sends the new config's bearer to the old one's host. */
+    suspend fun bearer(snapshot: Snapshot): String {
+        snapshot.bearer.takeIf { it.isNotEmpty() }?.let { return it }
+        // One login at a time: a call that waits finds the token the first one minted.
+        return mutex.withLock { minted(snapshot) }
     }
 
     fun forget() {
-        minted = null
+        minted.clear()
     }
 
-    /** When the minted bearer expires, Unix seconds, or null with none or a pasted one. */
-    fun expiresAt(): Long? = minted?.expiresAt?.takeIf { it > 0 && LiveConfig.credential("bearer").isEmpty() }
+    /** When the minted bearer of the config as it stands expires, Unix seconds, or null with none or a pasted one. */
+    fun expiresAt(): Long? {
+        val snapshot = Snapshot.current()
+        if (snapshot.bearer.isNotEmpty()) return null
+        val scope = runCatching { scopeOf(snapshot) }.getOrNull() ?: return null
+        return minted[scope]?.expiresAt?.takeIf { it > 0 }
+    }
 
-    private suspend fun minted(): String {
-        if (LiveConfig.credential("ownerKey").isEmpty()) throw LoginException("no bearer and no ownerKey: set one on the Config screen")
-        val signer = signer() ?: throw LoginException("ownerKey is not a 32-byte secp256k1 key")
-        val companyId = LiveConfig.credential("companyId").ifEmpty { throw LoginException("companyId is required for the login") }
-        val chainId = LiveConfig.credential("chainId").ifEmpty { throw LoginException("chainId is required for the login") }
+    private fun scopeOf(snapshot: Snapshot): List<String>? {
+        val signer = TestSigner.fromHex(snapshot.ownerKey) ?: return null
+        return listOf(snapshot.environment, snapshot.chainId, snapshot.companyId, signer.address, loginUrl(snapshot.baasApiUrl))
+    }
+
+    private suspend fun minted(snapshot: Snapshot): String {
+        if (snapshot.ownerKey.isEmpty()) throw LoginException("no bearer and no ownerKey: set one on the Config screen")
+        val signer = TestSigner.fromHex(snapshot.ownerKey) ?: throw LoginException("ownerKey is not a 32-byte secp256k1 key")
+        val companyId = snapshot.companyId.ifEmpty { throw LoginException("companyId is required for the login") }
+        val chainId = snapshot.chainId.ifEmpty { throw LoginException("chainId is required for the login") }
         // SECURITY: the host is checked before the cache, so an empty or plain-http field is reported, and it is part
         // of the scope, so a bearer minted on one host is never sent to another.
-        val url = loginUrl(LiveConfig.credential("baasApiUrl"))
-        val scope = listOf(LiveConfig.environment, chainId, companyId, signer.address, url)
+        val url = loginUrl(snapshot.baasApiUrl)
+        val scope = listOf(snapshot.environment, chainId, companyId, signer.address, url)
         val now = System.currentTimeMillis() / 1000
-        minted?.takeIf { it.scope == scope && it.expiresAt - 60 > now }?.let { return it.token }
+        minted[scope]?.takeIf { it.expiresAt - 60 > now }?.let { return it.token }
 
         val nonce = now
         val signature = TestSigner.toHex(signer.signText(message(signer.address, companyId, chainId, nonce)))
@@ -64,7 +98,7 @@ object WalletLogin {
             .toString()
         val reply = post(url, body, companyId, chainId)
         val token = reply.optString("access_token").ifEmpty { throw LoginException("login answered no access_token") }
-        minted = Minted(scope, token, reply.optLong("expires_at"))
+        minted[scope] = Minted(token, reply.optLong("expires_at"))
         DiagLog.config("login: bearer minted from ownerKey (${token.length} chars)")
         return token
     }

@@ -28,7 +28,6 @@ import com.wirexapp.baas.trade.WirexTradeSide
 import com.wirexapp.baas.trade.WirexTradeStepEvent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.math.BigInteger
 import java.text.DateFormat
 import java.util.Date
 
@@ -342,7 +341,7 @@ class TradeScreen(private val activity: AppCompatActivity) {
         render()
         activity.lifecycleScope.launch {
             try {
-                WalletLogin.bearer()
+                WalletLogin.bearer(session.snapshot)
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 engineProblem.text = "Sign in: ${failure.message ?: failure.javaClass.simpleName}"
@@ -376,6 +375,9 @@ class TradeScreen(private val activity: AppCompatActivity) {
     }
 
     private fun loadCatalog() = run("Load catalog", catalogError) { trade, live ->
+        // The config the trade in use was built from: its host and bearer read the prices too.
+        val values = session.snapshot
+        val chain = session.chainId
         val items = trade.catalog()
         if (!live()) return@run
         prices = null
@@ -384,7 +386,7 @@ class TradeScreen(private val activity: AppCompatActivity) {
         // Prices are not part of the SDK: a failed read, or no BaaS API URL to read from, leaves the catalog as it is,
         // and says which read failed.
         val found = try {
-            MarketData.loadPrices(MarketData.request(TradeIdentity.current().chainId), items.map { it.symbol to it.market.wire })
+            MarketData.loadPrices(MarketData.request(values, chain), items.map { it.symbol to it.market.wire })
         } catch (failure: Exception) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             MarketData.CatalogPrices(emptyMap(), listOf(TradeFormat.describe(failure)))
@@ -424,8 +426,10 @@ class TradeScreen(private val activity: AppCompatActivity) {
         }
         priceChart.addView(Ui.caption(activity, "loading the chart…"))
         run("Chart ${item.symbol}", catalogError) { _, live ->
+            val values = session.snapshot
+            val chain = session.chainId
             try {
-                val points = MarketData.loadHistory(MarketData.request(TradeIdentity.current().chainId), id, price.scale)
+                val points = MarketData.loadHistory(MarketData.request(values, chain), id, price.scale)
                 if (live()) PriceChart.render(priceChart, item.symbol, points)
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -484,11 +488,10 @@ class TradeScreen(private val activity: AppCompatActivity) {
     private fun resume(open: WirexTradeOpenOrder) {
         if (session.readOnly) { ordersError.text = "Resume: ${TradeIdentity.READ_ONLY}"; return }
         val known = madeQuotes.lastOrNull { it.orderId == open.orderId }
-        // SECURITY: a resume can still fund an order: the cap of Execute, with the transfer fee of the quote that made
-        // the order (see refuseResume).
+        // SECURITY: a resume can still fund an order: the cap of Execute, on the terms of the quote that made the order
+        // when this run holds it, with Circle's largest fee reserved while an Arc funding is ahead (see refuseResume).
         TradeGuards.refuseResume(
-            LiveConfig.environment, worthOf(open), open.side == WirexTradeSide.BUY, open.nextStep?.wire,
-            known?.let { TradeGuards.HeldQuote(worthOf(it)) }, TradeIdentity.current().chainId,
+            session.environment, termsOf(open), open.nextStep?.wire, known?.let { termsOf(it) }, session.chainId,
         )?.let { ordersError.text = "Resume $it"; return }
         run("Resume", ordersError) { trade, live ->
             trading = true
@@ -504,20 +507,22 @@ class TradeScreen(private val activity: AppCompatActivity) {
 
     // ── The cap ──────────────────────────────────────────────────────────────────
 
-    /** SECURITY: on production a buy's typed USD amount above 10 USD is refused before any quote. */
+    /** SECURITY: on production a buy's typed USD amount above 10 USD, with Circle's largest fee on Arc, is refused before
+     *  any quote. The cap reads the environment and the chain of the trade in use. */
     private fun typedRefusal(): String? {
         if (side != WirexTradeSide.BUY || amount.text.isBlank()) return null
-        return TradeGuards.refuseWorth(LiveConfig.environment, TradeGuards.usdTextCents(TradeGuards.typedAmount(amount.text.toString())))
+        val cents = TradeGuards.usdTextCents(TradeGuards.typedAmount(amount.text.toString()))
+        return TradeGuards.refuseTypedBuy(session.environment, session.chainId, cents)
     }
 
-    // SECURITY: the quote's own worth, which disables Execute when it is refused.
-    private fun refusalOf(subject: WirexTradeQuote): String? = TradeGuards.refuseWorth(LiveConfig.environment, worthOf(subject))
+    // SECURITY: the most the quote can spend, which disables Execute when it is refused.
+    private fun refusalOf(subject: WirexTradeQuote): String? = TradeGuards.refuseTrade(session.environment, session.chainId, termsOf(subject))
 
-    private fun worthOf(q: WirexTradeQuote): BigInteger? = TradeGuards.worthCents(
+    private fun termsOf(q: WirexTradeQuote) = TradeGuards.Terms(
         q.side == WirexTradeSide.BUY, q.amountIn, q.tokenInDecimals, q.estimatedAmountOut, q.tokenOutDecimals, q.transferFee,
     )
 
-    private fun worthOf(o: WirexTradeOrder): BigInteger? = TradeGuards.worthCents(
+    private fun termsOf(o: WirexTradeOrder) = TradeGuards.Terms(
         o.side == WirexTradeSide.BUY, o.amountIn, o.tokenInDecimals, o.estimatedAmountOut, o.tokenOutDecimals, null,
     )
 
@@ -672,7 +677,14 @@ class TradeScreen(private val activity: AppCompatActivity) {
         }
         rows += listOf("feeAmount", q.feeAmount)
         q.transferFee?.let { rows += listOf("transferFee", "${TradeFormat.formatUnits(it, 6)} USDC") }
-        rows += listOf("worth", worthOf(q)?.let { "${TradeFormat.formatUnits(it.toString(), 2)} USD" } ?: "—")
+        val terms = termsOf(q)
+        val worth = TradeGuards.worthCents(terms)
+        rows += listOf("worth", worth?.let { "${TradeFormat.formatUnits(it.toString(), 2)} USD" } ?: "—")
+        // On Arc the SDK reads Circle's fee again at funding: the cap counts the largest fee it accepts.
+        val ceiling = TradeGuards.ceilingCents(terms, session.chainId, fundingAhead = true)
+        if (ceiling != null && ceiling != worth) {
+            rows += listOf("at most", "${TradeFormat.formatUnits(ceiling.toString(), 2)} USD: Circle's fee is read again at funding, up to 5 USDC")
+        }
         rows += listOf("signBy", q.signBy)
         rows += listOf("validUntil", q.validUntil)
         table(quoteTable, null, rows)

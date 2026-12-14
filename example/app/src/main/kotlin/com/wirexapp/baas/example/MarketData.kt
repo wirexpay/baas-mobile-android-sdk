@@ -217,11 +217,11 @@ internal object MarketData {
     /** [apiBase] is the BaaS API base with its `/api` path, https. */
     data class Request(val apiBase: String, val bearer: String, val chainId: String)
 
-    /** The Trade screen's base and bearer: the BaaS API URL field of the Config screen. */
-    suspend fun request(chainId: String): Request {
-        val typed = LiveConfig.credential("baasApiUrl").trim().trimEnd('/')
+    /** The base and bearer of the trade in use: the BaaS API URL and the bearer of the config it was built from. */
+    suspend fun request(snapshot: WalletLogin.Snapshot, chainId: String): Request {
+        val typed = snapshot.baasApiUrl.trim().trimEnd('/')
         if (typed.isEmpty()) throw MarketException("set the BaaS API URL on the Config screen")
-        return Request("$typed/api", WalletLogin.bearer(), chainId)
+        return Request("$typed/api", WalletLogin.bearer(snapshot), chainId)
     }
 
     /** The URL of a GET. [query] is a list, so a key can repeat: the rates read takes one `tickers` per ticker. */
