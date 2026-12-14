@@ -117,21 +117,55 @@ class TradeGuardsTest {
         assertNotNull(TradeGuards.refuseSend("production", leaves.symbol, leaves.cents))
     }
 
-    @Test fun resumeChecksTheHeldQuoteOfTheOrderTransferFeeIncluded() {
-        val arc = "5042002"
-        assertNotNull(TradeGuards.refuseResume("production", cents(999), true, "fundRequest", TradeGuards.HeldQuote(cents(1001)), arc))
-        assertNull(TradeGuards.refuseResume("production", cents(900), true, "fundRequest", TradeGuards.HeldQuote(cents(902)), arc))
+    private val base = "8453"
+    private val arc = "5042002"
+
+    private fun buy(amountIn: String, transferFee: String? = null) = TradeGuards.Terms(true, amountIn, 6, "1", 18, transferFee)
+    private fun sell(estimatedAmountOut: String) = TradeGuards.Terms(false, "5000000000000000000", 18, estimatedAmountOut, 6, null)
+
+    @Test fun onArcABuyCountsCirclesLargestFeeNotTheQuotesEstimate() {
+        // The SDK reads the fee again at funding, up to 5 USDC: a 5.00 USD buy can spend 10.00 USD.
+        assertEquals(cents(1000), TradeGuards.ceilingCents(buy("5000000", "10000"), arc, fundingAhead = true))
+        assertNull(TradeGuards.refuseTrade("production", arc, buy("5000000", "10000")))
+        val refusal = TradeGuards.refuseTrade("production", arc, buy("5000001", "10000"))
+        assertTrue(refusal.orEmpty(), refusal.orEmpty().contains("largest fee"))
+        // On Base the funding is a plain transfer: the quote's terms count, fee included.
+        assertNull(TradeGuards.refuseTrade("production", base, buy("9990000", "10000")))
+        assertNotNull(TradeGuards.refuseTrade("production", base, buy("9990000", "20000")))
+        // A sale pays no funding fee.
+        assertNull(TradeGuards.refuseTrade("production", arc, sell("10000000")))
+        assertNull(TradeGuards.refuseTrade("test", arc, buy("900000000")))
     }
 
-    @Test fun anArcBuyWithItsFundingAheadAndNoQuoteIsRefusedAsItsFeeIsNotKnown() {
-        val refusal = TradeGuards.refuseResume("production", cents(999), true, "fundExecute", null, "5042002")
-        assertTrue(refusal.orEmpty(), refusal.orEmpty().contains("transfer fee"))
+    @Test fun aTypedArcBuyReservesTheFeeBeforeTheQuote() {
+        assertNull(TradeGuards.refuseTypedBuy("production", arc, cents(500)))
+        assertNotNull(TradeGuards.refuseTypedBuy("production", arc, cents(501)))
+        assertNull(TradeGuards.refuseTypedBuy("production", base, cents(1000)))
+        assertNotNull(TradeGuards.refuseTypedBuy("production", arc, null))
+    }
+
+    @Test fun theChainReadsAsANumberAsTheSdkReadsIt() {
+        assertNull(TradeGuards.refuseTrade("production", "08453", buy("10000000")))
+        assertNull(TradeGuards.refuseTypedBuy("production", " 8453 ", cents(1000)))
+        assertTrue(TradeGuards.onArc("not a number"))
+    }
+
+    @Test fun resumeReservesTheFeeWhileAnArcFundingIsAheadWithOrWithoutTheHeldQuote() {
+        assertNull(TradeGuards.refuseResume("production", buy("5000000"), "fundRequest", buy("5000000", "20000"), arc))
+        assertNotNull(TradeGuards.refuseResume("production", buy("5000001"), "fundRequest", buy("5000001", "20000"), arc))
+        assertNull(TradeGuards.refuseResume("production", buy("5000000"), "store", null, arc))
+        assertNotNull(TradeGuards.refuseResume("production", buy("9990000"), "fundExecute", null, arc))
+    }
+
+    @Test fun resumeChecksTheHeldQuoteOfTheOrderOnBaseTransferFeeIncluded() {
+        assertNotNull(TradeGuards.refuseResume("production", buy("9990000"), "fundRequest", buy("9990000", "20000"), base))
+        assertNull(TradeGuards.refuseResume("production", buy("9000000"), "fundRequest", buy("9000000", "20000"), base))
     }
 
     @Test fun aBaseBuyOrABuyPastItsFundingResumesOnItsOwnTerms() {
-        assertNull(TradeGuards.refuseResume("production", cents(999), true, "fundRequest", null, "8453"))
-        assertNull(TradeGuards.refuseResume("production", cents(999), true, "awaitOrder", null, "5042002"))
-        assertNotNull(TradeGuards.refuseResume("production", cents(1001), true, "awaitOrder", null, "5042002"))
-        assertNull(TradeGuards.refuseResume("test", cents(9999), true, "fundRequest", null, "5042002"))
+        assertNull(TradeGuards.refuseResume("production", buy("9990000"), "fundRequest", null, base))
+        assertNull(TradeGuards.refuseResume("production", buy("9990000"), "awaitOrder", null, arc))
+        assertNotNull(TradeGuards.refuseResume("production", buy("10010000"), "awaitOrder", null, arc))
+        assertNull(TradeGuards.refuseResume("test", buy("99990000"), "fundRequest", null, arc))
     }
 }

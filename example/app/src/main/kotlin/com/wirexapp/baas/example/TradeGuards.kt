@@ -58,30 +58,79 @@ object TradeGuards {
         return null
     }
 
-    /** The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee. */
+    /** The largest fee the SDK lets an Arc buy's funding pay: it refuses a burn whose Circle fee is over 5 USDC. The SDK
+     *  reads that fee again when it funds the buy, so the quote's `transferFee` is an estimate and bounds nothing. */
+    val MAX_FUNDING_FEE_UNITS: BigInteger = BigInteger.valueOf(5_000_000)
+    private const val USDC_DECIMALS = 6
+
+    /** The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, Circle's fee. */
     private val BEFORE_FUNDING = setOf("store", "submit", "fundRequest", "fundExecute")
 
     /** Base, where a buy's funding is a plain transfer with no fee. */
-    private const val BASE_CHAIN_ID = "8453"
+    private const val BASE_CHAIN_ID = 8453L
 
-    /** The worth of the quote that made an open order, transfer fee included. Null [cents]: unreadable. */
-    data class HeldQuote(val cents: BigInteger?)
+    /** The SDK reads the chain as a number, so `08453` is Base to it: the cap reads it the same way. A chain that is not
+     *  a number counts as Arc, which reserves the fee. */
+    fun onArc(chainId: String): Boolean = chainId.trim().toLongOrNull() != BASE_CHAIN_ID
 
-    /**
-     * Before Resume. An open order carries no transfer fee, so the quote that made the order ([held]), when this run
-     * holds it, is checked instead, fee included. Without that quote, a production buy whose funding is still ahead on
-     * Arc is refused: the CCTP fee the funding adds cannot be read from the order.
-     */
-    fun refuseResume(environment: String, orderCents: BigInteger?, isBuy: Boolean, nextStep: String?, held: HeldQuote?, chainId: String): String? {
+    private val feeReserveCents: BigInteger get() = ceilCents(MAX_FUNDING_FEE_UNITS, USDC_DECIMALS) ?: BigInteger.ZERO
+
+    /** A quote's or an open order's terms as the cap reads them. An open order has no transfer fee. */
+    data class Terms(
+        val isBuy: Boolean,
+        val amountIn: String,
+        val tokenInDecimals: Int,
+        val estimatedAmountOut: String,
+        val tokenOutDecimals: Int,
+        val transferFee: String?,
+    )
+
+    /** [worthCents] of a quote's or an order's terms. */
+    fun worthCents(terms: Terms): BigInteger? =
+        worthCents(terms.isBuy, terms.amountIn, terms.tokenInDecimals, terms.estimatedAmountOut, terms.tokenOutDecimals, terms.transferFee)
+
+    /** The most a trade can spend, in cents: a sale's estimate; a buy's amount, plus, while its funding on Arc is still
+     *  ahead, the largest fee the SDK accepts instead of the quote's estimate. Null when unreadable. */
+    fun ceilingCents(terms: Terms, chainId: String, fundingAhead: Boolean): BigInteger? {
+        if (!terms.isBuy || !fundingAhead || !onArc(chainId)) return worthCents(terms)
+        val spent = ceilCents(units(terms.amountIn) ?: return null, terms.tokenInDecimals) ?: return null
+        return spent + feeReserveCents
+    }
+
+    private fun refuseCeiling(environment: String, terms: Terms, chainId: String, fundingAhead: Boolean): String? {
         if (environment != "production") return null
-        if (held != null) return refuseWorth(environment, held.cents)
-        refuseWorth(environment, orderCents)?.let { return it }
-        val fundingAhead = isBuy && nextStep != null && nextStep in BEFORE_FUNDING
-        return if (fundingAhead && chainId.trim() != BASE_CHAIN_ID) {
-            "refused: the transfer fee of this production Arc buy is not known; resume it with the quote that made it, in the same run"
+        val cents = ceilingCents(terms, chainId, fundingAhead) ?: return "refused: the trade worth cannot be read"
+        if (cents <= PRODUCTION_LIMIT_CENTS) return null
+        return if (terms.isBuy && fundingAhead && onArc(chainId)) {
+            "refused: a production Arc buy above 10 USD with Circle's largest fee of 5 USDC"
+        } else {
+            "refused: a production trade above 10 USD"
+        }
+    }
+
+    /** At the quote and again at Execute: the funding of a new order is always ahead. */
+    fun refuseTrade(environment: String, chainId: String, terms: Terms): String? =
+        refuseCeiling(environment, terms, chainId, fundingAhead = true)
+
+    /** Before the quote: a typed buy amount in [cents], with Circle's largest fee reserved on Arc. */
+    fun refuseTypedBuy(environment: String, chainId: String, cents: BigInteger?): String? {
+        if (environment != "production") return null
+        if (cents == null || !onArc(chainId)) return refuseWorth(environment, cents)
+        return if (cents + feeReserveCents > PRODUCTION_LIMIT_CENTS) {
+            "refused: a production Arc buy above 10 USD with Circle's largest fee of 5 USDC"
         } else {
             null
         }
+    }
+
+    /**
+     * Before Resume. An open order carries no transfer fee, so the quote that made the order ([held]), when this run
+     * holds it, gives the terms. A buy whose funding is still ahead on Arc reserves Circle's largest fee either way; one
+     * past its funding paid the fee already.
+     */
+    fun refuseResume(environment: String, order: Terms, nextStep: String?, held: Terms?, chainId: String): String? {
+        val fundingAhead = order.isBuy && nextStep != null && nextStep in BEFORE_FUNDING
+        return refuseCeiling(environment, held ?: order, chainId, fundingAhead)
     }
 
     /** USD value per unit of each token a production send may move: EUR overstated, so the cap caps at 8. */

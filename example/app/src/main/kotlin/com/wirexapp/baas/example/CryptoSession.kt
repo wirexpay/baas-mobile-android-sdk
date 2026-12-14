@@ -6,7 +6,8 @@ import com.wirexapp.baas.crypto.WirexCrypto
 import com.wirexapp.baas.crypto.WirexSendQuote
 
 /** The one [WirexCrypto] the Crypto screen uses, made from the config as [TradeSession] makes its trade, with the same
- *  signer and bearer. It is rebuilt when the environment, the chain, the signer or the config's gaps change. */
+ *  signer and bearer. It is rebuilt when the environment, the chain, the signer, the company, the host, the bearer or
+ *  the config's gaps change; its token provider keeps the config's values of that moment. */
 class CryptoSession {
 
     private var key: List<String?>? = null
@@ -26,19 +27,22 @@ class CryptoSession {
     var environment: String = "test"
         private set
 
+    /** The config's values the surface's bearer comes from. */
+    var snapshot: WalletLogin.Snapshot = WalletLogin.Snapshot.current()
+        private set
+
     /** Reads the config again. True when the surface was rebuilt, so the screen clears what the old one showed. */
     fun refresh(): Boolean {
         val environment = LiveConfig.environment
         val identity = TradeIdentity.current()
         val missing = TradeSession.problems(environment, identity)
-        // The company and the host the login names are part of the key: what a screen shows belongs to them too.
-        val next = listOf(
-            environment, identity.chainId, identity.signer?.address, identity.readOnly.toString(), missing,
-            LiveConfig.credential("companyId"), LiveConfig.credential("baasApiUrl").trim(),
-        )
+        val values = WalletLogin.Snapshot.current()
+        // The company, the host and the bearer the token provider keeps are part of the key, as for the trade.
+        val next = TradeSession.keyOf(environment, identity, missing, values)
         if (next == key) return false
         key = next
         this.environment = environment
+        snapshot = values
         crypto = null
         problem = missing
         readOnly = identity.readOnly
@@ -47,7 +51,7 @@ class CryptoSession {
             crypto = WirexCrypto.create(
                 environment = environment,
                 chainId = identity.chainId,
-                tokenProvider = { WalletLogin.bearer() },
+                tokenProvider = { WalletLogin.bearer(values) },
                 signer = requireNotNull(identity.signer),
                 logging = WirexLogging(WirexLogLevel.DEBUG, ConsoleLogSink),
             )
